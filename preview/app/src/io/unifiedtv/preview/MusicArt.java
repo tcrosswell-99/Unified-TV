@@ -5,7 +5,6 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Looper;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
@@ -95,8 +94,6 @@ final class MusicArt {
     }
     static byte[] read(InputStream in) throws IOException {
         if (in == null) throw new IOException("No artwork");
-        ByteArrayOutputStream out = new ByteArrayOutputStream(); byte[] b = new byte[16384]; int n;
-        while ((n = in.read(b)) != -1) { if (out.size() + n > MAX_BYTES) throw new IOException("Artwork too large"); out.write(b, 0, n); }
-        return out.toByteArray();
+        return Streams.read(in, MAX_BYTES, "Artwork too large");
     }
 }

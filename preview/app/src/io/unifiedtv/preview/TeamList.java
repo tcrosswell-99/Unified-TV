@@ -3,9 +3,7 @@ package io.unifiedtv.preview;
 import android.content.Context;
 import org.json.JSONArray;
 import org.json.JSONObject;
-import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
 import java.text.Normalizer;
 import java.util.*;
 import java.util.concurrent.CopyOnWriteArraySet;
@@ -26,12 +24,12 @@ final class TeamList {
     private TeamList() {}
     interface Listener { void changed(JSONObject catalogue, String problem); }
     private static final Set<Listener> LISTENERS = new CopyOnWriteArraySet<>();
-    private static Thread worker;
+    private static final Lanes.Lane WORKER = Lanes.serial("team-list");
     private static volatile JSONObject bundle;
 
     static void listen(Listener l) { LISTENERS.add(l); }
     static void unlisten(Listener l) { LISTENERS.remove(l); }
-    static synchronized boolean building() { return worker != null && worker.isAlive(); }
+    static synchronized boolean building() { return WORKER.busy(); }
 
     /** Starts (or continues) building the list unless it is complete and fresh, or already being built. */
     static synchronized void ensure(Context context) {
@@ -39,17 +37,15 @@ final class TeamList {
         Context app = context.getApplicationContext();
         JSONObject now = FixtureFeed.catalogue(app);
         if (now.optLong("fetchedAt") > 0 && !SportsDb.catalogueDue(now.optLong("fetchedAt"), System.currentTimeMillis())) return;
-        worker = new Thread(() -> FixtureFeed.build(app, (cat, problem) -> { for (Listener l : LISTENERS) try { l.changed(cat, problem); } catch (RuntimeException ignored) {} }), "team-list");
-        worker.setDaemon(true); worker.start();
+        WORKER.execute(() -> FixtureFeed.build(app, (cat, problem) -> { for (Listener l : LISTENERS) try { l.changed(cat, problem); } catch (RuntimeException ignored) {} }));
     }
 
     /** The bundled list (res/raw/football_teams.json), read once; an empty object if it can't be read. */
     static JSONObject bundle(Context c) {
         JSONObject b = bundle;
         if (b != null) return b;
-        try (InputStream in = c.getResources().openRawResource(R.raw.football_teams); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-            byte[] buf = new byte[8192]; int n; while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
-            b = new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8));
+        try (InputStream in = c.getResources().openRawResource(R.raw.football_teams)) {
+            b = new JSONObject(Streams.text(in));
         } catch (Exception e) { b = new JSONObject(); }
         bundle = b; return b;
     }

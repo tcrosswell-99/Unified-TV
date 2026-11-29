@@ -5,8 +5,6 @@ import android.content.SharedPreferences;
 import android.text.InputType;
 import android.widget.EditText;
 import android.widget.TextView;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 /**
  * Settings > Library & Media, the parts added for v3.4.7: managing the media server (SET-031) and playback preferences
@@ -15,13 +13,13 @@ import java.util.concurrent.Executors;
  */
 final class LibraryPage {
     private final SettingsActivity a;
-    private final ExecutorService worker=Executors.newSingleThreadExecutor();
+    private final Lanes.Lane worker=Lanes.serial("library-page");
     private boolean scanning;private TextView scanLine,jobLine;
     /** The background job's progress ("Getting posters: 80 of 200…"), kept up to date while this page shows. */
     private final Runnable jobChanged=this::jobChanged;
     private void jobChanged(){if(jobLine==null)return;String l=LibraryCollector.get(a).status().line();jobLine.setText(l);jobLine.setVisibility(l.isEmpty()?android.view.View.GONE:android.view.View.VISIBLE);}
     LibraryPage(SettingsActivity a){this.a=a;}
-    void close(){worker.shutdownNow();LibraryCollector.get(a).unlisten(jobChanged);}
+    void close(){worker.close();LibraryCollector.get(a).unlisten(jobChanged);}
     private SharedPreferences prefs(){return a.getSharedPreferences(HouseholdSettings.PREFS,0);}
 
     /** SET-031: only once a media server is set up (otherwise Library offers "Set up" and nothing else). */

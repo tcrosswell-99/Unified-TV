@@ -145,7 +145,6 @@ final class PhoneSetupServer {
     int port() { return server == null ? -1 : server.getLocalPort(); }
     boolean running() { return server != null && ended == null; }
     End ended() { return ended; }
-    long expiresAt() { return expires; }
 
     /** Ends the session now (the TV screen closed); idempotent. */
     void stop() { finish(End.STOPPED); }

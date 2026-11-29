@@ -43,7 +43,7 @@ final class FixtureFeed {
     // --- files under no-backup storage
     private static File file(Context c,String name){File d=new File(c.getNoBackupFilesDir(),"football");if(!d.exists())d.mkdirs();return new File(d,name);}
     static JSONObject load(Context c,String name){
-        try(InputStream in=new FileInputStream(file(c,name))){ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1)out.write(b,0,n);return new JSONObject(new String(out.toByteArray(),StandardCharsets.UTF_8));}
+        try(InputStream in=new FileInputStream(file(c,name))){return new JSONObject(Streams.text(in));}
         catch(Exception e){return new JSONObject();}
     }
     /** Atomic: written beside, then renamed over the old copy. */

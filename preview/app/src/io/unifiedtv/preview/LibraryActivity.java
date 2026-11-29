@@ -7,13 +7,13 @@ import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.widget.*;
 import org.json.*;
-import java.util.concurrent.*;
+import java.util.concurrent.Future;
 import java.util.*;
 
 /** Private server catalogue. A child's token must belong to a non-admin restricted server user. */
 public final class LibraryActivity extends Screen {
-    private final ExecutorService worker=Executors.newFixedThreadPool(2);
-    private final ExecutorService artwork=Executors.newSingleThreadExecutor();
+    private final Lanes.Lane worker=Lanes.lane("library",2);
+    private final Lanes.Lane artwork=Lanes.serial("library-hero");
     private final android.os.Handler focusTimer=new android.os.Handler(android.os.Looper.getMainLooper());
     private Future<?> heroTask;
     private JSONObject config; private int generation;
@@ -135,5 +135,5 @@ public final class LibraryActivity extends Screen {
         button("Back",this::onBackPressed);
     }
     @Override public void onBackPressed(){if(!history.isEmpty())load(history.pop());else super.onBackPressed();}
-    @Override protected void onDestroy(){generation++;focusTimer.removeCallbacksAndMessages(null);artwork.shutdownNow();worker.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){generation++;focusTimer.removeCallbacksAndMessages(null);artwork.close();worker.close();super.onDestroy();}
 }

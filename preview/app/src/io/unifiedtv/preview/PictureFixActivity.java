@@ -12,7 +12,8 @@ import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.widget.*;
 import java.util.*;
-import java.util.concurrent.*;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 
 /**
  * SET-034 manual title correction, "Wrong picture?": held OK on a tile in Your Films &amp; TV (Adults only). The glass
@@ -34,7 +35,7 @@ public final class PictureFixActivity extends GlassScreen {
             .putExtra("year",card.lookupYear()).putExtra("tv",card.tv()).putExtra("name",card.name());
     }
 
-    private final ExecutorService worker=Executors.newSingleThreadExecutor();private final Handler main=new Handler(Looper.getMainLooper());
+    private final Lanes.Lane worker=Lanes.serial("picture-fix");private final Handler main=new Handler(Looper.getMainLooper());
     private String udn,key,name,year,query;private boolean tv,searching,typing;private int ticket;
     private List<Tmdb.Match> found=new ArrayList<>();private String problem;
     private final Map<Long,Button> rows=new HashMap<>();
@@ -48,7 +49,7 @@ public final class PictureFixActivity extends GlassScreen {
         if(name==null)name=query;if(year==null)year="";
         if(Posters.on(this))search(query,year);else show();
     }
-    @Override protected void onDestroy(){ticket++;worker.shutdownNow();main.removeCallbacksAndMessages(null);super.onDestroy();}
+    @Override protected void onDestroy(){ticket++;worker.close();main.removeCallbacksAndMessages(null);super.onDestroy();}
     private Executor work(){Executor t=testWorker;return t!=null?t:worker;}
 
     // --- pages

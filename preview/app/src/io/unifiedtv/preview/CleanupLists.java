@@ -3,9 +3,7 @@ package io.unifiedtv.preview;
 import android.content.Context;
 import org.json.JSONArray;
 import org.json.JSONObject;
-import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
 import java.util.*;
 
 /**
@@ -62,11 +60,7 @@ final class CleanupLists {
     /** The asset's text, or "" when it can't be read (then every TV is unknown). */
     static String load(Context c) {
         String t = forTests; if (t != null) return t;
-        try (InputStream in = c.getAssets().open(ASSET)) {
-            ByteArrayOutputStream out = new ByteArrayOutputStream(); byte[] b = new byte[8192]; int n;
-            while ((n = in.read(b)) != -1) out.write(b, 0, n);
-            return out.toString(StandardCharsets.UTF_8.name());
-        } catch (Exception e) { return ""; }
+        try (InputStream in = c.getAssets().open(ASSET)) { return Streams.text(in); } catch (Exception e) { return ""; }
     }
 
     /** brand/product/device:release/build/incremental, without ":user/release-keys" (lists sometimes leave it out). */

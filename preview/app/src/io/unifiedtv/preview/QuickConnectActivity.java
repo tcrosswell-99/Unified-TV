@@ -3,11 +3,10 @@ import android.content.Intent;
 import android.os.*;
 import android.widget.*;
 import org.json.JSONObject;
-import java.util.concurrent.*;
 
 /** Sign in with your phone: a short code on the TV, approved in the Jellyfin app. Typing stays an advanced option. The glass sheet over Home (OD-19). */
 public final class QuickConnectActivity extends GlassScreen {
-    private final ExecutorService worker=Executors.newSingleThreadExecutor();private final Handler timer=new Handler(Looper.getMainLooper());
+    private final Lanes.Lane worker=Lanes.serial("quick-connect");private final Handler timer=new Handler(Looper.getMainLooper());
     private String key,base,name;private JSONObject pending;private QuickConnect.Start start;private TextView code,state;private long until;private boolean active;
     @Override public void onCreate(Bundle b){super.onCreate(b);getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);active=true;
         key=getIntent().getStringExtra("key");base=getIntent().getStringExtra("base");name=getIntent().getStringExtra("name");if(key==null||base==null){finish();return;}
@@ -37,5 +36,5 @@ public final class QuickConnectActivity extends GlassScreen {
             catch(Exception e){runOnUiThread(this::poll);}
         }),3000);
     }
-    @Override protected void onDestroy(){active=false;timer.removeCallbacksAndMessages(null);worker.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){active=false;timer.removeCallbacksAndMessages(null);worker.close();super.onDestroy();}
 }

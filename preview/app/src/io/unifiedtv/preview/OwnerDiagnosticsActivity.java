@@ -10,7 +10,6 @@ import android.widget.TextView;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.util.*;
-import java.util.concurrent.*;
 
 /**
  * Settings > Updates & About > Advanced > Owner diagnostics (owner, 25 October 2026): one scrolling page of read-only checks, Adults
@@ -19,7 +18,7 @@ import java.util.concurrent.*;
  * quarters) for its long report lines.
  */
 public final class OwnerDiagnosticsActivity extends GlassScreen {
-    private final ExecutorService worker=Executors.newFixedThreadPool(2);
+    private final Lanes.Lane worker=Lanes.lane("owner-diagnostics",2);
     private volatile boolean active=true;
     private TextView advanced;private final List<String> addresses=Collections.synchronizedList(new ArrayList<>());
 
@@ -126,5 +125,5 @@ public final class OwnerDiagnosticsActivity extends GlassScreen {
         return "Version "+version+" · "+OwnerChecks.flavour(getPackageName())+"\nPackage: "+getPackageName()+"\nSigning certificate SHA-256: "+print+"\n"+kind;
     }
     private void post(TextView into,String words){runOnUiThread(()->{if(active)into.setText(words);});}
-    @Override protected void onDestroy(){active=false;worker.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){active=false;worker.close();super.onDestroy();}
 }

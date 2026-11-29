@@ -9,7 +9,7 @@ import android.view.*;
 import android.widget.*;
 import org.json.*;
 import java.util.*;
-import java.util.concurrent.*;
+import java.util.concurrent.Future;
 
 /**
  * Choosing the folders for Your Films & TV, as the same right-hand glass sheet as Settings (module 13): Home stays still
@@ -34,7 +34,7 @@ public final class LibrarySetupActivity extends GlassScreen {
     interface Finder{List<DlnaClient.Device> find(Context c,DlnaClient.Report report)throws Exception;}
     static volatile Finder finder=(c,report)->{List<DlnaClient.Device> ready=LocalDiscovery.fresh()?LocalDiscovery.nasFound:null;return ready!=null&&!ready.isEmpty()?ready:DlnaClient.discover(c,true,report);};
 
-    private final ExecutorService worker=Executors.newSingleThreadExecutor();
+    private final Lanes.Lane worker=Lanes.serial("library-setup");
     private final Handler handler=new Handler(Looper.getMainLooper());
     private Future<?> task;private int ticket;
     private Page page=Page.MANAGE;
@@ -56,15 +56,15 @@ public final class LibrarySetupActivity extends GlassScreen {
         // (review of a615a38). Until then the sheet says it is opening, with Close.
         clear();head("Your Films & TV",null);card();busy("Opening your folders…");button("Close",this::close);
         int mine=++ticket;Context app=getApplicationContext();
-        try{worker.execute(()->{
+        worker.execute(()->{
             LibraryFolders.Library lib=LibraryFolders.library(LibraryFolders.read(app,LibraryFolders.STORE),LibraryFolders.read(app,KidsPolicy.STORE),false);
             handler.post(()->{if(mine!=ticket||isFinishing()||isDestroyed())return;
                 if(lib.ready){server=LibraryFolders.serverOnly(lib.source);folders=new ArrayList<>(lib.folders);}
                 if(server.optString("control").isEmpty())discover();else render();});
-        });}catch(java.util.concurrent.RejectedExecutionException ignored){/* closing */}
+        });
     }
     /** Leaving never stops the background job: it belongs to the app, not to this sheet. */
-    @Override protected void onDestroy(){ticket++;LibraryCollector.get(this).unlisten(jobChanged);handler.removeCallbacksAndMessages(null);worker.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){ticket++;LibraryCollector.get(this).unlisten(jobChanged);handler.removeCallbacksAndMessages(null);worker.close();super.onDestroy();}
     /** For tests: where the sheet is, and the folders as they would be saved. */
     Page page(){return page;}
     List<LibraryFolders.Folder> folders(){return folders;}

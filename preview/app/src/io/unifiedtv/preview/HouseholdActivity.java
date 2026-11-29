@@ -26,20 +26,21 @@ public final class HouseholdActivity extends android.app.Activity {
     }
     @SuppressWarnings("deprecation") private android.content.Intent legacyScreen(){return getIntent().getParcelableExtra(Launch.SCREEN);}
     static void action(android.app.Activity activity,String name){
-        java.util.concurrent.ExecutorService executor=java.util.concurrent.Executors.newSingleThreadExecutor();executor.execute(()->{
+        android.content.Context app=activity.getApplicationContext();
+        Lanes.io().execute(()->{
             boolean ok=false;
-            try{JSONObject config=new Vault(activity).read("ha"),house=new Vault(activity).read("household");String entity=house.optString(name);
+            try{JSONObject config=new Vault(app).read("ha"),house=new Vault(app).read("household");String entity=house.optString(name);
                 String service=HaEntities.service(entity);if(service==null)throw new IllegalArgumentException();
                 LocalApi.post(config,service,new JSONObject().put("entity_id",entity));ok=true;
             }catch(Exception ignored){}
-            final boolean sent=ok;activity.runOnUiThread(()->Toast.makeText(activity,sent?"Asked Home Assistant. Check the TV responds.":"That isn't set up yet. An adult can choose it in Settings > Smart Home.",Toast.LENGTH_LONG).show());executor.shutdown();
+            final boolean sent=ok;activity.runOnUiThread(()->Toast.makeText(activity,sent?"Asked Home Assistant. Check the TV responds.":"That isn't set up yet. An adult can choose it in Settings > Smart Home.",Toast.LENGTH_LONG).show());
         });
     }
     static void backgroundAction(android.content.Context context,String key){
-        java.util.concurrent.ExecutorService worker=java.util.concurrent.Executors.newSingleThreadExecutor();worker.execute(()->{
+        Lanes.io().execute(()->{
             try{JSONObject config=new Vault(context).read("ha"),house=new Vault(context).read("household");String script=house.optString(key);
                 if(script.matches("script\\.[a-z0-9_]+"))LocalApi.post(config,"/api/services/script/turn_on",new JSONObject().put("entity_id",script));
-            }catch(Exception ignored){}finally{worker.shutdown();}
+            }catch(Exception ignored){}
         });
     }
 }

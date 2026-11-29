@@ -120,12 +120,12 @@ final class DlnaClient {
         try{if(body!=null){c.setRequestMethod("POST");c.setDoOutput(true);c.setRequestProperty("Content-Type","text/xml; charset=utf-8");c.setRequestProperty("SOAPAction","\""+action+"\"");try(OutputStream out=c.getOutputStream()){out.write(body.getBytes(StandardCharsets.UTF_8));}}
             int code=c.getResponseCode();
             if(code!=200)throw new Failure(Failure.classify(code,code==500?fault(c):""));
-            try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1){if(out.size()+n>4*1024*1024)throw new Failure(Failure.SERVER);out.write(b,0,n);}return out.toByteArray();}
+            try(InputStream in=c.getInputStream()){return Streams.read(in,4*1024*1024,()->new Failure(Failure.SERVER));}
         }catch(Failure f){throw f;}catch(IOException e){throw failed(e,direct);}});
     }
     /** The start of a SOAP fault body, enough to read its UPnP error code. */
     private static String fault(HttpURLConnection c){
-        try(InputStream in=c.getErrorStream()){if(in==null)return "";byte[] b=new byte[4096];int total=0,n;while(total<b.length&&(n=in.read(b,total,b.length-total))!=-1)total+=n;return new String(b,0,total,StandardCharsets.UTF_8);}catch(IOException e){return "";}
+        try(InputStream in=c.getErrorStream()){return in==null?"":Streams.head(in,4096);}catch(IOException e){return "";}
     }
     static Device describe(String location)throws Exception{
         URI base=local(location);Element root=xml(request(location,null,null)).getDocumentElement();NodeList services=root.getElementsByTagNameNS("*","service");

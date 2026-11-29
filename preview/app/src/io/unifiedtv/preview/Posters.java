@@ -279,7 +279,7 @@ final class Posters {
             return decode(f,w,h,opaque565);}catch(Exception e){return null;}
     }
     private static Bitmap decode(File f,int w,int h,boolean opaque565)throws IOException{
-        byte[] data;try(InputStream in=new FileInputStream(f)){ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] b=new byte[16384];int n;while((n=in.read(b))!=-1)out.write(b,0,n);data=out.toByteArray();}
+        byte[] data;try(InputStream in=new FileInputStream(f)){data=Streams.read(in);}
         return Images.decode(data,w,h,opaque565);
     }
 
@@ -287,7 +287,7 @@ final class Posters {
     private synchronized JSONObject matches(){
         if(matches!=null)return matches;
         File f=new File(dir,"matches.json");
-        try(InputStream in=new FileInputStream(f)){ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] b=new byte[65536];int n;while((n=in.read(b))!=-1)out.write(b,0,n);matches=new JSONObject(out.toString("UTF-8"));}
+        try(InputStream in=new FileInputStream(f)){matches=new JSONObject(Streams.text(in));}
         catch(Exception e){matches=new JSONObject();}
         return matches;
     }
@@ -371,8 +371,8 @@ final class Posters {
     }
     private synchronized void status(){
         if(lastResult!=null)return;lastResult="";
-        try(InputStream in=new FileInputStream(new File(dir,"status.json"))){ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1)out.write(b,0,n);
-            JSONObject o=new JSONObject(out.toString("UTF-8"));lastResult=o.optString("r");lastCode=o.optInt("c");lastAt=o.optLong("at");
+        try(InputStream in=new FileInputStream(new File(dir,"status.json"))){
+            JSONObject o=new JSONObject(Streams.text(in));lastResult=o.optString("r");lastCode=o.optInt("c");lastAt=o.optLong("at");
             JSONArray u=o.optJSONArray("u");if(u!=null)for(int i=0;i<u.length()&&unmatched.size()<UNMATCHED_KEPT;i++)unmatched.addLast(u.optString(i));}
         catch(Exception ignored){/* none yet */}
     }
@@ -455,7 +455,7 @@ final class Posters {
     Bitmap candidatePoster(Tmdb.Match m){return m==null||m.poster.isEmpty()?null:tmdbImage(m.poster,"w185",POSTER_W/2,POSTER_H/2);}
     private synchronized JSONObject fixes(){
         if(fixes!=null)return fixes;
-        try(InputStream in=new FileInputStream(new File(dir,"fixes.json"))){ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] b=new byte[16384];int n;while((n=in.read(b))!=-1)out.write(b,0,n);fixes=new JSONObject(out.toString("UTF-8"));}
+        try(InputStream in=new FileInputStream(new File(dir,"fixes.json"))){fixes=new JSONObject(Streams.text(in));}
         catch(Exception e){fixes=new JSONObject();}
         return fixes;
     }

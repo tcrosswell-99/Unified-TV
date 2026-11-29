@@ -3,7 +3,6 @@ import android.content.Intent;
 import android.os.*;
 import android.widget.TextView;
 import java.util.*;
-import java.util.concurrent.*;
 
 /**
  * Content first: a saved connection opens straight away, one server on the home network is chosen for you, and only
@@ -11,7 +10,7 @@ import java.util.concurrent.*;
  * media servers keep this screen, as the glass sheet over Home (OD-19).
  */
 public final class ServiceDiscoveryActivity extends GlassScreen {
-    private final ExecutorService worker=Executors.newSingleThreadExecutor();private String key;private TextView state;private boolean active;
+    private final Lanes.Lane worker=Lanes.serial("service-discovery");private String key;private TextView state;private boolean active;
     /** Settings opened on Smart Home: Home Assistant's status and phone setup (or its phone setup straight away when not set up). */
     static Intent homeAssistant(android.content.Context c){
         Intent i=new Intent(c,SettingsActivity.class).putExtra("category",SettingsActivity.SMART_HOME);
@@ -40,5 +39,5 @@ public final class ServiceDiscoveryActivity extends GlassScreen {
     private void open(String base,String name,boolean replace){EditLock.ask(this,()->{
         if(base!=null&&!key.equals("ha")){startActivity(new Intent(this,QuickConnectActivity.class).putExtra("key",key).putExtra("base",base).putExtra("name",name));if(replace)finish();return;}
         Intent i=new Intent(this,ConnectionsActivity.class).putExtra("key",key);if(base!=null)i.putExtra("discoveredBase",base).putExtra("discoveredName",name);startActivity(i);if(replace)finish();});}
-    @Override protected void onDestroy(){active=false;worker.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){active=false;worker.close();super.onDestroy();}
 }

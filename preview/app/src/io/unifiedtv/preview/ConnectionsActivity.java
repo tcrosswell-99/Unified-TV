@@ -7,7 +7,6 @@ import android.text.InputType;
 import android.widget.*;
 import org.json.JSONObject;
 import java.net.URI;
-import java.util.concurrent.*;
 
 /**
  * Typing a media server's address and token: the advanced fallback when signing in with the phone (Quick Connect) isn't
@@ -15,7 +14,7 @@ import java.util.concurrent.*;
  * Settings > Smart Home, with its own Advanced page there, so "ha" goes straight to that page.
  */
 public final class ConnectionsActivity extends GlassScreen {
-    private final ExecutorService worker=Executors.newSingleThreadExecutor();
+    private final Lanes.Lane worker=Lanes.serial("connections");
     private String key; private EditText host,port,token,user; private CheckBox https,httpConsent; private TextView status;
     private boolean busy;
     @Override public void onCreate(Bundle b) {
@@ -80,5 +79,5 @@ public final class ConnectionsActivity extends GlassScreen {
             final String message=result;final boolean saved=ok; runOnUiThread(()->{busy=false; if(!isFinishing()&&!isDestroyed()){status.setText(message);if(saved)note(message);}});
         });
     }
-    @Override protected void onDestroy(){worker.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){worker.close();super.onDestroy();}
 }
