@@ -7,6 +7,11 @@
   <!-- OD-23 "Open Unified TV when the TV turns on" (off by default, adult PIN): told that the TV has started. The preview
        never receives it. SYSTEM_ALERT_WINDOW (shared manifest) is what lets Unified TV come to the front afterwards. -->
   <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+  <!-- Settings > Updates & About > Check for updates (off by default; docs/SIGNING.md): lets Unified TV hand a newer, checked
+       Unified TV (same package, higher version, the same signing key) to Android's own installer. Android always asks the
+       household to confirm, and the first time may ask to allow installs from Unified TV. Unified TV never installs
+       silently and never installs any other app. The preview never has it. -->
+  <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
   <queries>
     <!-- OD-23: only to tell whether this TV has Android's "Display over other apps" screen. -->
     <intent><action android:name="android.settings.action.MANAGE_OVERLAY_PERMISSION"/></intent>
@@ -41,6 +46,8 @@
     <receiver android:name="io.unifiedtv.preview.TurnOnBoot" android:exported="true">
       <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/></intent-filter>
     </receiver>
+    <!-- Check for updates: Android's installer reports back here (through Unified TV's own PendingIntent). Not exported. -->
+    <receiver android:name="io.unifiedtv.preview.UpdateInstallReceiver" android:exported="false"/>
     <!-- OD-23's small watcher for "screen on again", running only while the feature is on and allowed. -->
     <service android:name="io.unifiedtv.preview.TurnOnService" android:exported="false"/>
     <!-- OD-31 (owner, 3 November 2026): the remote button that opens Unified TV. Off by default, adults (PIN), and inert

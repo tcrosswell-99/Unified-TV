@@ -20,6 +20,15 @@ buildSha = buildSha ==~ /[0-9a-f]{7,40}/ ? buildSha.substring(0, 7) : 'local'
 def buildRun = providers.environmentVariable('GITHUB_RUN_NUMBER').getOrElse('').trim()
 buildRun = buildRun ==~ /[0-9]{1,10}/ ? buildRun : 'local'
 def buildDate = new Date().format('yyyy-MM-dd', TimeZone.getTimeZone('UTC'))
+// The launcher's versionCode is the build time in whole minutes since 1 January 2026 (UTC), so every newer build is a
+// higher version: Android installs it over the last one (keeping settings), install_preview.py treats an older one as a
+// downgrade, and Settings > Updates & About > Check for updates can tell a newer release (docs/SIGNING.md). The preview
+// keeps its fixed versionCode 5: it is never updated.
+def launcherCode = (int) Math.max(6L, (System.currentTimeMillis() - java.time.Instant.parse('2026-01-01T00:00:00Z').toEpochMilli()).intdiv(60000L))
+// "Check for updates" (launcher app only) reads this repository's GitHub releases: CI's own repository (GITHUB_REPOSITORY,
+// so a fork checks its own releases), otherwise Unified TV's. Checked to be a plain owner/name; never a token.
+def updateRepository = providers.environmentVariable('GITHUB_REPOSITORY').getOrElse('').trim()
+updateRepository = updateRepository ==~ /[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}/ ? updateRepository : 'tcrosswell-99/Unified-TV'
 
 android {
     namespace 'io.unifiedtv.preview'
@@ -28,6 +37,7 @@ android {
         buildConfigField 'String', 'BUILD_SHA', "\"${buildSha}\""
         buildConfigField 'String', 'BUILD_RUN', "\"${buildRun}\""
         buildConfigField 'String', 'BUILD_DATE', "\"${buildDate}\""
+        buildConfigField 'String', 'UPDATE_REPOSITORY', "\"${updateRepository}\""
         // OD-29: the TCL (C725 family) and the Sony are ARM TVs; CI runs no emulator. Only these two ABIs ship.
         ndk { abiFilters 'armeabi-v7a', 'arm64-v8a' } }
     buildFeatures { buildConfig true }
@@ -50,7 +60,7 @@ android {
     flavorDimensions = ['app']
     productFlavors {
         preview { dimension 'app'; applicationId 'io.unifiedtv.preview'; signingConfig signingConfigs.debug }
-        launcher { dimension 'app'; applicationId 'io.unifiedtv.launcher'; signingConfig hasPreviewKey ? signingConfigs.release : signingConfigs.debug }
+        launcher { dimension 'app'; applicationId 'io.unifiedtv.launcher'; versionCode launcherCode; signingConfig hasPreviewKey ? signingConfigs.release : signingConfigs.debug }
     }
     buildTypes {
         // Signing comes from the app (flavour above): the build type's own default would override it.
