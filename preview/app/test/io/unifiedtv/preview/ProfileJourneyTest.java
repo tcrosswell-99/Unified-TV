@@ -32,6 +32,7 @@ public class ProfileJourneyTest {
     private static AlertDialog dialog(){AlertDialog d=ShadowAlertDialog.getLatestAlertDialog();assertNotNull("a dialog",d);assertTrue(d.isShowing());return d;}
     private static String title(AlertDialog d){return String.valueOf(Shadows.shadowOf(d).getTitle());}
     @Before public void clean(){prefs().edit().clear().putString("dock",RemoteJourneyTest.SEEDED).commit();ShadowAlertDialog.reset();}
+    @After public void forget(){LibraryPage.forgetForTests();}
     private void kids(boolean pin)throws Exception{SharedPreferences.Editor e=prefs().edit().putString(Profiles.PREF,Profiles.CHILD);if(pin)e.putString("pin",Pins.record(PIN));e.commit();}
 
     // --- SET-040 / PROFILE-01

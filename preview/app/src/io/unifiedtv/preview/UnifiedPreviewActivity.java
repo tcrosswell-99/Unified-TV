@@ -118,6 +118,8 @@ public final class UnifiedPreviewActivity extends Activity {
         setContentView(stack);
         surface.layer = layer; surface.aim(surface.currentScene(), false);
         homeCheck(getIntent().hasCategory(Intent.CATEGORY_HOME));
+        // Household alerts set up but not running (a force-stop, crash or update ended them): started again, off the main thread.
+        HouseholdService.ensure(this);
     }
     /** HomeSafety's safe screen is showing instead of Home: nothing of Home runs, and Back stays on it. */
     private boolean safe;
@@ -431,8 +433,10 @@ public final class UnifiedPreviewActivity extends Activity {
             backdrops.trim(hidden ? null : scene);
             // The neutral scene's picture (1672 x 941: about 6 MB decoded, 3 MB on a 2 GB TV) is drawn only for the neutral
             // scene: hidden Home lets it go, and refresh() reads it again off the main thread (the calm fallback meanwhile).
-            if (hidden) { posterArt.clear(); tileLayouts.clear(); postersAt = 0; coast = null; coastAt = 0; }
+            if (hidden) { posterArt.clear(); tileLayouts.clear(); postersAt = 0; coast = null; coastAt = 0; this.hidden = true; }
         }
+        /** Trimmed while hidden (UI_HIDDEN or worse) and not shown since: a coast picture landing now is let go at once. */
+        private boolean hidden;
         /**
          * Start-up from standby (owner-approved, rule 5): the neutral scene's picture is never decoded on the main thread.
          * Home's first frame is drawn at once on the calm fallback (the illustrated gradient used whenever there is no
@@ -459,6 +463,9 @@ public final class UnifiedPreviewActivity extends Activity {
                 handler.post(() -> {
                     coastLoading = false;
                     if (closed) { if (loaded != null) loaded.recycle(); return; }
+                    // Home was hidden and trimmed while this decoded: keep nothing and make no frames (memory pass);
+                    // refresh() decodes it again when Home is next shown.
+                    if (hidden) { if (loaded != null) loaded.recycle(); if (scaled != null && scaled != loaded) scaled.recycle(); return; }
                     if (loaded != null && coast == null) {
                         coast = loaded; coastAt = fadeMs() == 0 ? 0 : SystemClock.uptimeMillis();
                         if (scaled != null && !MaterialScene.hasWallpaper()) MaterialScene.wallpaperSmall(scaled);
@@ -523,6 +530,7 @@ public final class UnifiedPreviewActivity extends Activity {
                     && java.util.Objects.equals(builtDock, prefs.getString("dock", null)) && java.util.Objects.equals(builtProfile, Profiles.current(prefs));
         }
         void refresh() {
+            hidden=false;   // shown again: the coast picture is wanted (and decoded again if it was let go)
             snapshot();
             handler.removeCallbacks(clockTick);handler.postDelayed(clockTick,toNextMinute());reloadCoast();
             fixtureFetched=0;fixture();

@@ -23,8 +23,8 @@ import org.json.JSONObject;
  * {@link #MAX_APK_BYTES}, lives under this repository's own release downloads and has a higher versionCode than the
  * installed app. Drafts are ignored; prereleases count (every Unified TV release is one).</li>
  * <li>The name only chooses what to download. What may be installed is decided from the downloaded file itself
- * ({@link #refusal}): the launcher's package, a higher versionCode and the very same signing certificate as the app
- * already installed. Anything else is refused in plain words.</li>
+ * ({@link #refusal}): the launcher's package, a higher versionCode and the household's key: the installed app's own
+ * signing certificate, or one it was rotated to ({@link #trusted}). Anything else is refused in plain words.</li>
  * </ul>
  */
 final class Updates {
@@ -105,21 +105,60 @@ final class Updates {
         return best;
     }
 
+    /** The refusal for a download signed with another key: plain words that never suggest removing anything. */
+    static final String OTHER_KEY = "This update isn't signed with this household's key, so it wasn't installed. Nothing has changed.";
+
+    /**
+     * Who signed a package, read the same way on both sides so like is compared with like. {@code current}: the signer or
+     * signers now. {@code lineage}: for one signer, every certificate it has proven it may replace, oldest first and the
+     * current one last (APK Signature Scheme v3 key rotation; just the current one when there was none). {@code legacy}:
+     * read from Android's older {@code signatures} field, which names the oldest certificate of a rotated app.
+     */
+    static final class Signers {
+        final List<byte[]> current, lineage;
+        final boolean multiple, legacy;
+        Signers(List<byte[]> current, List<byte[]> lineage, boolean multiple, boolean legacy) {
+            this.current = current == null ? new ArrayList<>() : current;
+            this.lineage = lineage == null || lineage.isEmpty() ? this.current : lineage;
+            this.multiple = multiple || this.current.size() > 1; this.legacy = legacy;
+        }
+        /** Signers read only from their current certificates (no lineage). */
+        static Signers of(List<byte[]> current) { return new Signers(current, null, false, false); }
+        boolean empty() { return current.isEmpty(); }
+    }
+
+    /**
+     * True when the download may replace the installed app, as Android itself decides: one signer each, and the installed
+     * app's current certificate is the download's current one or one the download has proven it rotated from (its
+     * lineage); several signers, the very same set.
+     */
+    static boolean trusted(Signers apk, Signers installed) {
+        if (apk == null || installed == null || apk.empty() || installed.empty()) return false;
+        if (apk.multiple || installed.multiple) return sameSigners(apk.current, installed.current);
+        byte[] mine = installed.current.get(0);
+        for (byte[] one : apk.lineage) if (Arrays.equals(mine, one)) return true;
+        return Arrays.equals(mine, apk.current.get(0));
+    }
+
+    /** {@link #refusal(String, long, Signers, long, Signers, long)} for signers known only by their current certificates. */
+    static String refusal(String apkPackage, long apkCode, List<byte[]> apkSigners, long installedCode, List<byte[]> installedSigners, long bytes) {
+        return refusal(apkPackage, apkCode, apkSigners == null ? null : Signers.of(apkSigners), installedCode, installedSigners == null ? null : Signers.of(installedSigners), bytes);
+    }
+
     /**
      * Why a downloaded APK must not be installed, in plain words, or null when it may be offered to Android's installer:
-     * it must be the launcher, newer than the installed one, no bigger than the limit, and signed with exactly the
-     * installed app's certificate(s). {@code apkSigners} null or empty: its signature couldn't be read.
+     * it must be the launcher, newer than the installed one, no bigger than the limit, and signed with this household's
+     * key ({@link #trusted}). {@code apk} null or empty: its signature couldn't be read.
      */
-    static String refusal(String apkPackage, long apkCode, List<byte[]> apkSigners, long installedCode, List<byte[]> installedSigners, long bytes) {
+    static String refusal(String apkPackage, long apkCode, Signers apk, long installedCode, Signers installed, long bytes) {
         if (bytes <= 0) return "The download was empty, so nothing was installed.";
         if (bytes > MAX_APK_BYTES) return "The download was larger than an update can be, so nothing was installed.";
         if (apkPackage == null) return "The download isn't an Android app Unified TV can read, so nothing was installed.";
         if (!LAUNCHER.equals(apkPackage)) return "The download is a different app (" + apkPackage + "), not Unified TV, so nothing was installed.";
         if (apkCode <= installedCode) return "The download isn't newer than the Unified TV you have, so nothing was installed.";
-        if (apkSigners == null || apkSigners.isEmpty()) return "Unified TV couldn't tell who signed the download, so nothing was installed.";
-        if (installedSigners == null || installedSigners.isEmpty()) return "Unified TV couldn't read its own signature, so nothing was installed.";
-        if (!sameSigners(apkSigners, installedSigners))
-            return "The download isn't signed with the same key as this Unified TV. Android would only accept it after removing Unified TV and its settings, so nothing was installed.";
+        if (apk == null || apk.empty()) return "Unified TV couldn't tell who signed the download, so nothing was installed.";
+        if (installed == null || installed.empty()) return "Unified TV couldn't read its own signature, so nothing was installed.";
+        if (!trusted(apk, installed)) return OTHER_KEY;
         return null;
     }
 

@@ -49,7 +49,7 @@ public class FilmsRowTest {
     @After public void stop(){
         CountDownLatch g=server.gate;if(g!=null)g.countDown();
         if(controller!=null)controller.pause().stop().destroy();
-        LibraryCollector.reset();LibraryFolders.testStore=null;LibraryIndex.browser=DlnaClient::browse;
+        LibraryCollector.reset();LibraryFolders.testStore=null;LibraryIndex.browser=DlnaClient::browse;LibraryPage.forgetForTests();
         Posters.testKey=null;Posters.transport=null;Posters.reset();LibraryIndex.clear(app);
     }
     LibraryCollector.Status status(){return LibraryCollector.get(app).status();}

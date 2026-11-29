@@ -32,6 +32,7 @@ public class SettingsJourneyTest {
     private void open(SettingsActivity a,String category){Button row=find(root(a),category);assertNotNull("root row "+category+"; phase "+a.overlay().phase(),row);row.performClick();idle();assertEquals(SettingsOverlay.Phase.DETAIL,a.overlay().page());}
     private static void focused(SettingsActivity a,String expected){View f=a.getCurrentFocus();assertTrue("focus should be on '"+expected+"' but is on "+describe(f),f instanceof TextView&&expected.contentEquals(((TextView)f).getText()));}
     @Before public void clean(){prefs().edit().clear().commit();}
+    @After public void forget(){LibraryPage.forgetForTests();}
 
     // Module 12 §2 / module 13 §C 00: ten category rows, in module 12's order, at the root of the sheet.
     @Test public void theTenCategoriesAreThereInOrder(){

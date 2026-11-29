@@ -13,13 +13,19 @@ import android.widget.TextView;
  */
 final class LibraryPage {
     private final SettingsActivity a;
+    /** Reads for drawing the page: dropped when Settings closes. */
     private final Lanes.Lane worker=Lanes.serial("library-page");
+    /**
+     * Changes the household asked for (rescan, forget, refresh posters): one at a time, in the order asked, and finished
+     * even when Settings closes (closeWhenDone), so Back never leaves a forget or a refresh half done.
+     */
+    private final Lanes.Lane changes=Lanes.serial("library-changes");
     private boolean scanning;private TextView scanLine,jobLine;
     /** The background job's progress ("Getting posters: 80 of 200…"), kept up to date while this page shows. */
     private final Runnable jobChanged=this::jobChanged;
     private void jobChanged(){if(jobLine==null)return;String l=LibraryCollector.get(a).status().line();jobLine.setText(l);jobLine.setVisibility(l.isEmpty()?android.view.View.GONE:android.view.View.VISIBLE);}
     LibraryPage(SettingsActivity a){this.a=a;}
-    void close(){worker.close();LibraryCollector.get(a).unlisten(jobChanged);}
+    void close(){worker.close();changes.closeWhenDone();LibraryCollector.get(a).unlisten(jobChanged);}
     private SharedPreferences prefs(){return a.getSharedPreferences(HouseholdSettings.PREFS,0);}
 
     // --- What the media server's rows say, read off the main thread (2 GB TVs: the folders are an encrypted record)
@@ -35,6 +41,8 @@ final class LibraryPage {
     }
     /** The last summary read in this process (memory only): the next visit draws at once from it, then checks again. */
     private static volatile Summary last;
+    /** Tests: the summary kept in this process forgotten, so one test's media server never draws in the next. */
+    static void forgetForTests(){last=null;}
     private Summary drawn;private boolean reading;
     /** The last answer there is, for drawing at once (main thread: a preference read at most). */
     private Summary known(){
@@ -98,15 +106,16 @@ final class LibraryPage {
             .setPositiveButton("Forget",(d,w)->forget(name)).setNegativeButton("Cancel",null).show()));
         a.text("The name is only for this TV; the media server keeps its own.",15);
     }
-    /** The saved pictures and the match list are files: deleted on the worker, with the same words as before. */
+    /** The saved pictures and the match list are files: deleted on the changes lane, with the same words as before. */
     private void refreshPosters(){
         android.content.Context app=a.getApplicationContext();
-        worker.execute(()->{PrivacyData.clearPosters(app);a.runOnUiThread(()->{if(!a.isDestroyed())a.note("Posters will be fetched again.");});});
+        changes.execute(()->{PrivacyData.clearPosters(app);a.runOnUiThread(()->{if(!a.isDestroyed())a.note("Posters will be fetched again.");});});
     }
-    /** The folders are read and forgotten on the worker (the encrypted store and the saved list), with the same words. */
+    /** The folders are read and forgotten on the changes lane (the encrypted store and the saved list), with the same
+     *  words; after any rescan asked for before it. */
     private void forget(String name){
         android.content.Context app=a.getApplicationContext();
-        worker.execute(()->{boolean done;
+        changes.execute(()->{boolean done;
             try{LibraryFolders.Library lib=MediaSources.library(app);MediaSources.forget(app,lib);last=new Summary(false,"",0,MediaSources.accountToo(app));HubBuilder.remember(app,FOLDERS,0);done=true;}catch(Exception e){done=false;}
             boolean ok=done;a.runOnUiThread(()->{if(a.isDestroyed())return;a.note(ok?name+" forgotten on this TV.":"Couldn't change this on the TV. Nothing was forgotten.");a.refresh();});});
     }
@@ -117,14 +126,14 @@ final class LibraryPage {
                 if(!MediaSources.validName(n)){a.note("Use up to "+MediaSources.NAME_MAX+" letters, numbers and spaces. Nothing was changed.");return;}
                 if(n.isEmpty())prefs().edit().remove(MediaSources.NAME).apply();else prefs().edit().putString(MediaSources.NAME,n).apply();a.refresh();}).show();
     }
-    /** The folders are read on the worker too (the encrypted store), then walked again from the top. */
+    /** The folders are read on the changes lane too (the encrypted store), then walked again from the top. */
     private void rescan(){
         if(scanning)return;scanning=true;android.content.Context app=a.getApplicationContext();
         if(scanLine!=null){scanLine.setText("Reading the folders again…");scanLine.setVisibility(android.view.View.VISIBLE);}
-        worker.execute(()->{String words;
+        changes.execute(()->{String words;
             try{LibraryFolders.Library lib=MediaSources.library(app);int n=MediaSources.rescan(app,lib);words="Done: "+PrivacyData.count(n,"title","titles")+" in your library.";}
             catch(Exception e){words=MediaSources.problem(MediaSources.kind(e));}
-            String w=words;a.runOnUiThread(()->{scanning=false;a.note(w);if(a.on(SettingsActivity.LIBRARY,null))a.refresh();});});
+            String w=words;a.runOnUiThread(()->{scanning=false;if(a.isDestroyed())return;a.note(w);if(a.on(SettingsActivity.LIBRARY,null))a.refresh();});});
     }
 
     /**

@@ -99,7 +99,7 @@ Why: every CI run test-signs with a new throwaway key, so one review build can n
 - names the result `UnifiedTV-Launcher-<version>-<versionCode>.apk` and writes a `SIGNING.txt` beside it with the public fingerprint and the APK's SHA-256;
 - with `--install`, hands it to `install_preview.py`, which refuses a different key, a downgrade or a test-signed first install, then updates with `pm install -r` so the data stays. Nothing is ever uninstalled.
 
-The launcher's versionCode is the build time in minutes since 1 January 2026, so a later build is always a higher version. The version a TV has is shown in Settings > Updates & About.
+The launcher's versionCode is the time of the commit it was built from, in minutes since 1 January 2026 (UTC), so a build of a later commit is always a higher version. Building the same commit again gives the same versionCode, and building an old commit again never makes it look newer. Only a copy of the source without git uses the time of the build instead. The version a TV has is shown in Settings > Updates & About.
 
 ### Once: set up the PC
 
@@ -162,12 +162,12 @@ Until now you have used the review build `io.unifiedtv.launcher.devicecheck`. Th
 
 ## Check for updates (on the TV)
 
-**Settings > Updates & About > Updates > Check for updates** is in the real launcher only (never the preview or the review build) and is **off** until you switch it on. When it is on:
+**Settings > Updates & About > Updates > Check for updates** is in the real launcher only (never the preview or the review build) and is **off** until an adult switches it on (switching it on asks for the adult PIN, if one is set). When it is on:
 
 - once a day, and only while Unified TV is on screen, it asks GitHub for this repository's releases. With the switch off nothing is sent;
 - it looks for an asset named `UnifiedTV-Launcher-<version>-<versionCode>.apk` with a higher versionCode than the installed app. When it finds one it shows **"Unified TV <version> is ready – press to install"** in Settings and a quiet notification (no sound, nothing opens by itself);
-- pressing it asks for the adult PIN, then downloads the APK into Unified TV's own storage (at most 150 MB). It reads the downloaded file itself and refuses it, saying why, unless it is `io.unifiedtv.launcher`, newer than the installed one, and signed with **exactly the same certificate**;
-- it hands the checked file to Android's own installer. **Android asks you to confirm**; the first time, it may ask you to allow installs from Unified TV: choose Allow, then confirm. Settings stay. Nothing is ever installed silently, and never over the debugging link.
+- pressing it asks for the adult PIN, if one is set, then downloads the APK into Unified TV's own storage (at most 150 MB). In Kids, pressing the notification says *Ask an adult to install the update* and nothing is downloaded. It reads the downloaded file itself and refuses it, saying why, unless it is `io.unifiedtv.launcher`, newer than the installed one, and signed with **this household's key**: the installed app's own certificate, or a new key it was rotated to with `apksigner rotate` (the download's own proof names the old key). Signed with any other key, it says *This update isn't signed with this household's key, so it wasn't installed. Nothing has changed.*;
+- it hands the checked file to Android's own installer. **Android asks you to confirm**; the first time, it may ask you to allow installs from Unified TV: choose Allow, then confirm. If Unified TV isn't on screen when Android is ready (Android 10 and later don't let an app open its prompt from behind another app), a quiet notification, **Unified TV update ready to confirm**, opens the prompt instead, and Settings says so. Settings stay. Nothing is ever installed silently, and never over the debugging link.
 
 ## Installing the household launcher
 

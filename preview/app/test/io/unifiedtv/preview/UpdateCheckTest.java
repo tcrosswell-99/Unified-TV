@@ -201,6 +201,134 @@ public class UpdateCheckTest {
         }
     }
 
+    void found(long code) {
+        UpdateCheck.prefs(app).edit().putBoolean(Updates.ON, true).putString(Updates.FOUND_VERSION, "0.6").putLong(Updates.FOUND_CODE, code)
+                .putString(Updates.FOUND_URL, "https://github.com/" + BuildConfig.UPDATE_REPOSITORY + "/releases/download/v/x.apk").putLong(Updates.FOUND_SIZE, 10).apply();
+    }
+
+    /** The page is told only once the download is over, and by then the row is a button again, never "Downloading…". */
+    @Test public void installingIsOverBeforeThePageHearsTheWords() {
+        found(UpdateCheck.installedCode(app) + 1);
+        served = "not an APK at all".getBytes();
+        List<Boolean> stillInstalling = new ArrayList<>();
+        List<String> said = new ArrayList<>();
+        UpdateCheck.install(app, w -> { stillInstalling.add(UpdateCheck.installing); said.add(w); });
+        assertEquals(java.util.Collections.singletonList(false), stillInstalling);
+        assertTrue(said.get(0), said.get(0).contains("isn't an Android app"));
+        assertEquals("kept for the page even if Settings closed", said.get(0), UpdateCheck.prefs(app).getString(Updates.RESULT, ""));
+    }
+
+    static android.content.pm.PackageInfo signedBy(android.content.pm.Signature[] now, android.content.pm.Signature[] history) {
+        android.content.pm.PackageInfo p = new android.content.pm.PackageInfo();
+        android.content.pm.SigningInfo s = new android.content.pm.SigningInfo();
+        org.robolectric.shadows.ShadowSigningInfo shadow = org.robolectric.shadow.api.Shadow.extract(s);
+        shadow.setSignatures(now);
+        if (history != null) shadow.setPastSigningCertificates(history);
+        p.signingInfo = s;
+        return p;
+    }
+
+    /** Read from SigningInfo as Android gives it: a rotated download's lineage holds the installed key, so it is the
+     *  household's; read only the older way (no SigningInfo), both sides are read that way. */
+    @SuppressWarnings("deprecation") @Test public void signingInfoIsReadWithItsLineage() {
+        android.content.pm.Signature oldKey = new android.content.pm.Signature(new byte[]{1, 1, 1, 1}), newKey = new android.content.pm.Signature(new byte[]{2, 2, 2, 2}),
+                stranger = new android.content.pm.Signature(new byte[]{3, 3, 3, 3});
+        Updates.Signers download = UpdateCheck.signing(signedBy(new android.content.pm.Signature[]{newKey}, new android.content.pm.Signature[]{oldKey, newKey}));
+        assertFalse(download.legacy);
+        assertEquals(1, download.current.size());
+        assertArrayEquals(newKey.toByteArray(), download.current.get(0));
+        assertEquals("oldest first, the current key last", 2, download.lineage.size());
+        Updates.Signers installedOld = UpdateCheck.signing(signedBy(new android.content.pm.Signature[]{oldKey}, null));
+        assertTrue("the household's rotated key", Updates.trusted(download, installedOld));
+        Updates.Signers strangers = UpdateCheck.signing(signedBy(new android.content.pm.Signature[]{newKey}, new android.content.pm.Signature[]{stranger, newKey}));
+        assertFalse(Updates.trusted(strangers, installedOld));
+        assertEquals(Updates.OTHER_KEY, Updates.refusal(Updates.LAUNCHER, 6, strangers, 5, installedOld, 10));
+
+        android.content.pm.PackageInfo old = new android.content.pm.PackageInfo();
+        old.signatures = new android.content.pm.Signature[]{oldKey};
+        Updates.Signers legacy = UpdateCheck.signing(old);
+        assertTrue("no SigningInfo: the older field, marked so", legacy.legacy);
+        assertTrue(Updates.trusted(legacy, UpdateCheck.legacy(old)));
+        assertTrue("nothing at all: empty", UpdateCheck.signing(new android.content.pm.PackageInfo()).empty());
+        assertTrue(UpdateCheck.signing(null).empty());
+    }
+
+    @Test public void handingOverNeverClaimsAndroidIsAlreadyAsking() {
+        assertFalse(UpdateCheck.HANDED.contains("will now ask"));
+        assertTrue(UpdateCheck.HANDED.contains("Nothing installs until you confirm"));
+    }
+
+    /** Android's "needs your OK": opened at once while a Unified TV screen is in front, else a calm notification. */
+    @Test public void theConfirmationOpensOnlyInFrontOtherwiseItIsANotification() {
+        android.content.Intent confirm = new android.content.Intent("android.content.pm.action.CONFIRM_INSTALL");
+        android.content.Intent answer = new android.content.Intent().putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_PENDING_USER_ACTION)
+                .putExtra(android.content.Intent.EXTRA_INTENT, confirm);
+        org.robolectric.shadows.ShadowApplication shadow = org.robolectric.Shadows.shadowOf(app);
+        android.app.NotificationManager nm = app.getSystemService(android.app.NotificationManager.class);
+        try {
+            UpdateInstallReceiver.front = () -> false;
+            new UpdateInstallReceiver().onReceive(app, answer);
+            assertNull("no screen opened from behind another app", shadow.getNextStartedActivity());
+            List<android.app.Notification> posted = org.robolectric.Shadows.shadowOf(nm).getAllNotifications();
+            assertEquals(1, posted.size());
+            assertEquals(UpdateInstallReceiver.CONFIRM_TITLE, org.robolectric.Shadows.shadowOf(posted.get(0)).getContentTitle().toString());
+            assertNotNull("pressing it opens Android's prompt", posted.get(0).contentIntent);
+            String words = UpdateCheck.prefs(app).getString(Updates.RESULT, "");
+            assertEquals(UpdateInstallReceiver.NOTIFIED, words);
+            assertFalse("never says Android is asking when it isn't", words.contains("Android is asking"));
+
+            UpdateInstallReceiver.front = () -> true;
+            new UpdateInstallReceiver().onReceive(app, answer);
+            android.content.Intent opened = shadow.getNextStartedActivity();
+            assertNotNull("in front: Android's prompt opens at once", opened);
+            assertEquals("android.content.pm.action.CONFIRM_INSTALL", opened.getAction());
+            assertEquals(UpdateInstallReceiver.PROMPTED, UpdateCheck.prefs(app).getString(Updates.RESULT, ""));
+
+            new UpdateInstallReceiver().onReceive(app, new android.content.Intent().putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE_ABORTED));
+            assertTrue("answered: nothing left waiting to confirm", org.robolectric.Shadows.shadowOf(nm).getAllNotifications().isEmpty());
+        } finally {
+            UpdateInstallReceiver.front = OwnVpn::foreground;
+        }
+    }
+
+    /** The "ready" notification in Kids: plain words to ask an adult, and nothing downloads. */
+    @Test public void inKidsTheNotificationSaysAskAnAdult() {
+        if (!Updates.offered(app.getPackageName())) return;   // the preview has no updates at all
+        found(UpdateCheck.installedCode(app) + 1);
+        app.getSharedPreferences("unified-tv-preview", 0).edit().putString(Profiles.PREF, Profiles.CHILD).commit();
+        org.robolectric.shadows.ShadowToast.reset();
+        android.content.Intent open = new android.content.Intent(app, SettingsActivity.class).putExtra("category", SettingsActivity.ABOUT).putExtra(UpdatePage.INSTALL, true);
+        try (var controller = org.robolectric.Robolectric.buildActivity(SettingsActivity.class, open).setup()) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            assertEquals(UpdatePage.ASK_ADULT, org.robolectric.shadows.ShadowToast.getTextOfLatestToast());
+            assertTrue("nothing downloaded", asked.isEmpty());
+            assertFalse(UpdateCheck.installing);
+        }
+    }
+
+    /** Switching Check for updates on is an adult setting: with a PIN set, nothing changes until it is typed. */
+    @Test public void switchingItOnAsksTheAdultPinWhenOneIsSet() throws Exception {
+        if (!Updates.offered(app.getPackageName())) return;
+        app.getSharedPreferences("unified-tv-preview", 0).edit().putString("pin", Pins.record("2468")).commit();
+        org.robolectric.shadows.ShadowAlertDialog.reset();
+        android.content.Intent open = new android.content.Intent(app, SettingsActivity.class).putExtra("category", SettingsActivity.ABOUT);
+        try (var controller = org.robolectric.Robolectric.buildActivity(SettingsActivity.class, open).setup()) {
+            SettingsActivity a = controller.get();
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            android.widget.CheckBox sw = (android.widget.CheckBox) find(a, UpdatePage.SWITCH);
+            sw.performClick();
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            assertFalse("not on before the PIN", UpdateCheck.on(app));
+            assertFalse(sw.isChecked());
+            assertTrue("nothing sent", asked.isEmpty());
+            android.app.AlertDialog pin = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            assertNotNull("the adult PIN is asked", pin);
+            Pins.type(pin, "2468");
+            assertTrue("on once the PIN is right", UpdateCheck.on(app));
+            assertEquals("and it looks once, at once", 1, asked.size());
+        }
+    }
+
     @Test public void androidsAnswersArePlainWords() {
         assertEquals("Unified TV was updated. Your settings stayed.", UpdateInstallReceiver.words(PackageInstaller.STATUS_SUCCESS));
         assertEquals("The update was cancelled. Nothing changed.", UpdateInstallReceiver.words(PackageInstaller.STATUS_FAILURE_ABORTED));

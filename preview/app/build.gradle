@@ -20,11 +20,23 @@ buildSha = buildSha ==~ /[0-9a-f]{7,40}/ ? buildSha.substring(0, 7) : 'local'
 def buildRun = providers.environmentVariable('GITHUB_RUN_NUMBER').getOrElse('').trim()
 buildRun = buildRun ==~ /[0-9]{1,10}/ ? buildRun : 'local'
 def buildDate = new Date().format('yyyy-MM-dd', TimeZone.getTimeZone('UTC'))
-// The launcher's versionCode is the build time in whole minutes since 1 January 2026 (UTC), so every newer build is a
-// higher version: Android installs it over the last one (keeping settings), install_preview.py treats an older one as a
-// downgrade, and Settings > Updates & About > Check for updates can tell a newer release (docs/SIGNING.md). The preview
-// keeps its fixed versionCode 5: it is never updated.
-def launcherCode = (int) Math.max(6L, (System.currentTimeMillis() - java.time.Instant.parse('2026-01-01T00:00:00Z').toEpochMilli()).intdiv(60000L))
+// The launcher's versionCode is the HEAD commit's time in whole minutes since 1 January 2026 (UTC), so every newer
+// commit builds a higher version: Android installs it over the last one (keeping settings), install_preview.py treats an
+// older one as a downgrade, and Settings > Updates & About > Check for updates can tell a newer release
+// (docs/SIGNING.md). Rebuilding the same commit gives the same code, a re-run of an old commit is never "newer", and an
+// incremental build doesn't change BuildConfig each time. Only without git (a source copy) does the build time stand in.
+// CI's actions/checkout fetches HEAD itself, so its commit time is always there. The preview keeps its fixed
+// versionCode 5: it is never updated.
+def headSeconds = -1L
+try {
+    def git = providers.exec { commandLine 'git', 'log', '-1', '--format=%ct'; ignoreExitValue = true; workingDir rootDir }
+    def text = git.standardOutput.asText.get().trim()
+    if (git.result.get().exitValue == 0 && text ==~ /[0-9]{9,12}/) headSeconds = Long.parseLong(text)
+} catch (Exception ignored) {
+    headSeconds = -1L   // no git here: the build time stands in
+}
+def launcherMillis = headSeconds > 0 ? headSeconds * 1000L : System.currentTimeMillis()
+def launcherCode = (int) Math.max(6L, (launcherMillis - java.time.Instant.parse('2026-01-01T00:00:00Z').toEpochMilli()).intdiv(60000L))
 // "Check for updates" (launcher app only) reads this repository's GitHub releases: CI's own repository (GITHUB_REPOSITORY,
 // so a fork checks its own releases), otherwise Unified TV's. Checked to be a plain owner/name; never a token.
 def updateRepository = providers.environmentVariable('GITHUB_REPOSITORY').getOrElse('').trim()

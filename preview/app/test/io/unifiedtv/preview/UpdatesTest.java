@@ -99,18 +99,44 @@ public class UpdatesTest {
         assertTrue("lower", Updates.refusal(Updates.LAUNCHER, 4, keys(KEY), 5, keys(KEY), size).contains("isn't newer"));
         assertTrue("equal", Updates.refusal(Updates.LAUNCHER, 5, keys(KEY), 5, keys(KEY), size).contains("isn't newer"));
         String key = Updates.refusal(Updates.LAUNCHER, 6, keys(OTHER), 5, keys(KEY), size);
-        assertTrue(key.contains("isn't signed with the same key"));
-        assertTrue("says why that matters", key.contains("settings"));
+        assertEquals("This update isn't signed with this household's key, so it wasn't installed. Nothing has changed.", key);
+        for (String never : new String[]{"remov", "uninstall", "settings"}) assertFalse("never suggests " + never, key.toLowerCase(java.util.Locale.ROOT).contains(never));
         assertNotNull("an extra signer is a different key", Updates.refusal(Updates.LAUNCHER, 6, keys(KEY, OTHER), 5, keys(KEY), size));
         assertTrue(Updates.refusal(Updates.LAUNCHER, 6, Collections.emptyList(), 5, keys(KEY), size).contains("couldn't tell who signed"));
         assertTrue(Updates.refusal(Updates.LAUNCHER, 6, null, 5, keys(KEY), size).contains("couldn't tell who signed"));
         assertTrue(Updates.refusal(Updates.LAUNCHER, 6, keys(KEY), 5, Collections.emptyList(), size).contains("its own signature"));
         assertTrue("oversize", Updates.refusal(Updates.LAUNCHER, 6, keys(KEY), 5, keys(KEY), Updates.MAX_APK_BYTES + 1).contains("larger"));
         assertTrue(Updates.refusal(Updates.LAUNCHER, 6, keys(KEY), 5, keys(KEY), 0).contains("empty"));
-        for (String words : new String[]{Updates.refusal("x", 6, keys(KEY), 5, keys(KEY), size), Updates.refusal(Updates.LAUNCHER, 6, keys(OTHER), 5, keys(KEY), size)})
-            assertTrue("each refusal says nothing was installed", words.endsWith("nothing was installed."));
+        assertTrue("each refusal says nothing was installed", Updates.refusal("x", 6, keys(KEY), 5, keys(KEY), size).endsWith("nothing was installed."));
+        assertTrue(Updates.refusal(Updates.LAUNCHER, 6, keys(OTHER), 5, keys(KEY), size).endsWith("Nothing has changed."));
         assertTrue(Updates.sameSigners(keys(KEY, OTHER), keys(OTHER, KEY)));
         assertFalse(Updates.sameSigners(keys(KEY, KEY), keys(KEY, OTHER)));
+    }
+
+    static final byte[] OLD = {7, 7, 7, 1}, NEW = {7, 7, 7, 2};
+    /** One signer, its lineage oldest first (current last), as UpdateCheck reads it from SigningInfo. */
+    static Updates.Signers rotated(byte[]... lineage) { return new Updates.Signers(keys(lineage[lineage.length - 1]), keys(lineage), false, false); }
+
+    /** Key rotation (APK Signature Scheme v3): an update signed with the household's new key, which proves it replaced the
+     *  installed app's key, is accepted, as Android accepts it; the other way round, or with a stranger's key, it isn't. */
+    @Test public void aRotatedKeyIsTheHouseholdsKeyToo() {
+        long size = 30_000_000;
+        Updates.Signers installedOld = Updates.Signers.of(keys(OLD)), installedNew = rotated(OLD, NEW);
+        assertTrue("the installed key is in the download's lineage", Updates.trusted(rotated(OLD, NEW), installedOld));
+        assertNull(Updates.refusal(Updates.LAUNCHER, 6, rotated(OLD, NEW), 5, installedOld, size));
+        assertTrue("both already rotated: the same current key", Updates.trusted(rotated(OLD, NEW), installedNew));
+        assertFalse("an older key can't replace the newer one", Updates.trusted(Updates.Signers.of(keys(OLD)), installedNew));
+        assertFalse("a stranger's lineage that never held the household's key", Updates.trusted(rotated(OTHER, NEW), Updates.Signers.of(keys(KEY))));
+        assertEquals(Updates.OTHER_KEY, Updates.refusal(Updates.LAUNCHER, 6, rotated(OTHER, NEW), 5, Updates.Signers.of(keys(KEY)), size));
+        assertTrue("no rotation: the very same key", Updates.trusted(Updates.Signers.of(keys(KEY)), Updates.Signers.of(keys(KEY))));
+    }
+
+    @Test public void severalSignersMustBeTheSameSet() {
+        Updates.Signers both = new Updates.Signers(keys(KEY, OTHER), null, true, false);
+        assertTrue(Updates.trusted(new Updates.Signers(keys(OTHER, KEY), null, true, false), both));
+        assertFalse("one of the two is not enough", Updates.trusted(Updates.Signers.of(keys(KEY)), both));
+        assertFalse("an extra signer is a different key", Updates.trusted(both, Updates.Signers.of(keys(KEY))));
+        assertFalse("nothing read is never trusted", Updates.trusted(Updates.Signers.of(Collections.emptyList()), Updates.Signers.of(keys(KEY))));
     }
 
     @Test public void theCopyStopsOncePastItsLimit() throws Exception {

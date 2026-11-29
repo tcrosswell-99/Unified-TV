@@ -85,8 +85,13 @@ final class HouseholdPage {
     /** What the page draws from: the record as last read (an empty one until then; {@link #known} says which). */
     private JSONObject config() { return config == null ? new JSONObject() : config; }
     private boolean known() { return config != null; }
-    /** The encrypted record itself: on the worker only. An empty record when there is none or it can't be read. */
-    static JSONObject read(android.content.Context c) { try { return new Vault(c).read("household"); } catch (Exception e) { return new JSONObject(); } }
+    /** The encrypted record itself, for drawing: on the worker only. An empty record when there is none or it can't be read. */
+    static JSONObject read(android.content.Context c) { try { return saved(c); } catch (Exception e) { return new JSONObject(); } }
+    /**
+     * The record before a change: on the worker only. An empty record only when there is none; one that can't be read
+     * (the Keystore turned it down, storage failed) throws, so a change is never saved over a record it couldn't read.
+     */
+    static JSONObject saved(android.content.Context c) throws Exception { return new Vault(c).read("household"); }
     /** Reads the record on the worker; the page is drawn again in place only if it says something new. */
     private void readConfig() {
         if (configReading) return; configReading = true; android.content.Context app = a.getApplicationContext();
@@ -97,18 +102,24 @@ final class HouseholdPage {
     }
     /** A change to the record, made on the worker: read afresh, changed, saved. */
     interface Change { void apply(JSONObject config) throws Exception; }
+    /** What follows a save, on the worker right after it: a plain mirror others read (Home's alarm notice, Smart Home's row). */
+    interface Saved { void apply(android.content.Context app); }
+    private void change(Change change, Runnable done) { change(change, null, done); }
     /**
-     * Saves off the main thread with the same words as before: on success the page's copy becomes the saved record and
-     * {@code done} runs on the main thread; on failure "Couldn't save on this TV. Nothing was changed." and nothing else.
+     * Saves off the main thread with the same words as before: on success {@code after} runs on the worker at once (so it
+     * happens even when Settings has closed), the page's copy becomes the saved record and {@code done} runs on the main
+     * thread; on failure, a record that couldn't be read included, "Couldn't save on this TV. Nothing was changed." and
+     * nothing else: nothing is saved over it.
      */
-    private void change(Change change, Runnable done) {
+    private void change(Change change, Saved after, Runnable done) {
         android.content.Context app = a.getApplicationContext();
-        saves.execute(() -> { JSONObject next = read(app); boolean ok;
-            try { change.apply(next); new Vault(app).save("household", next); ok = true; } catch (Exception e) { ok = false; }
-            boolean saved = ok;
+        saves.execute(() -> { JSONObject next = null; boolean ok;
+            try { next = saved(app); change.apply(next); new Vault(app).save("household", next); ok = true; } catch (Exception e) { ok = false; }
+            if (ok && after != null) try { after.apply(app); } catch (RuntimeException ignored) { /* the record is saved; the mirror is made again later */ }
+            boolean saved = ok; JSONObject made = next;
             a.runOnUiThread(() -> { if (a.isDestroyed()) return;
                 if (!saved) { a.note(SetupPages.SAVE_FAILED); return; }
-                config = next; configStale = false; if (done != null) done.run(); }); });
+                config = made; configStale = false; if (done != null) done.run(); }); });
     }
     /** This TV: the saved TCL or Sony choice, else by maker. A Frame saved by an older version counts as unset. */
     static String room(String saved, String manufacturer) {
@@ -134,7 +145,10 @@ final class HouseholdPage {
             HaEntities.Snapshot next = snapshotForTests;
             if (next == null) { JSONObject ha; try { ha = new Vault(app).read("ha"); } catch (Exception e) { ha = new JSONObject(); } next = HaEntities.fetch(ha); }
             HaEntities.Snapshot done = next; JSONObject[] record = {null}; boolean[] failed = {false};
-            try { saves.submit(() -> { JSONObject was = read(app), now; try { now = new JSONObject(was.toString()); } catch (Exception e) { now = was; }
+            try { saves.submit(() -> { JSONObject was, now;
+                // A record that can't be read is never saved over: what would be chosen by itself is said to have failed.
+                try { was = saved(app); } catch (Exception e) { failed[0] = autoSelect(new JSONObject(), done, room); return; }
+                try { now = new JSONObject(was.toString()); } catch (Exception e) { now = was; }
                 if (autoSelect(now, done, room)) { try { new Vault(app).save("household", now); record[0] = now; } catch (Exception e) { record[0] = was; failed[0] = true; } }
                 else record[0] = was; }).get(); }
             catch (Exception e) { if (e instanceof InterruptedException) Thread.currentThread().interrupt(); }
@@ -366,8 +380,9 @@ final class HouseholdPage {
     private static boolean optional(String key) { return key.equals("motion") || key.equals("person"); }
     /** Saved on the worker; the words, the remembered calendar answer and the way back to the page are as before. */
     private void pick(String key, HaEntities.Candidate c) {
-        change(config -> put(config, key, c == null ? "" : c.id, c == null ? "" : c.device), () -> {
-            if (key.equals("calendar")) HubBuilder.remember(a, HubBuilder.CALENDAR, c == null || c.id.isEmpty() ? 0 : 1);   // Smart Home's row, at once
+        // Smart Home's row, remembered with the save itself (even when Settings has closed meanwhile).
+        Saved calendar = key.equals("calendar") ? app -> HubBuilder.remember(app, HubBuilder.CALENDAR, c == null || c.id.isEmpty() ? 0 : 1) : null;
+        change(config -> put(config, key, c == null ? "" : c.id, c == null ? "" : c.device), calendar, () -> {
             if (c == null) a.note(label(key) + ": " + (optional(key) ? "off" : "none"));
             else if (key.equals("motion") && !c.label.endsWith(" — person")) a.note("Saved. Movement also comes from cars, pets and passers-by, so a small notice may appear for them too.");
             else a.note("Saved: " + c.label);
@@ -382,16 +397,16 @@ final class HouseholdPage {
         new AlertDialog.Builder(a).setTitle(title(key) + " (advanced)").setView(field).setNegativeButton("Cancel", null).setPositiveButton("Save", (d, w) -> {
             String v = field.getText().toString().trim();
             if (!HaEntities.valid(key, v)) { a.note("That name isn't one Home Assistant uses. Nothing was changed."); return; }
-            change(config -> put(config, key, v, v.isEmpty() ? "" : HaEntities.pretty(v.substring(v.indexOf('.') + 1))), () -> {
-                if (key.equals("calendar")) HubBuilder.remember(a, HubBuilder.CALENDAR, v.isEmpty() ? 0 : 1);
+            Saved calendar = key.equals("calendar") ? app -> HubBuilder.remember(app, HubBuilder.CALENDAR, v.isEmpty() ? 0 : 1) : null;
+            change(config -> put(config, key, v, v.isEmpty() ? "" : HaEntities.pretty(v.substring(v.indexOf('.') + 1))), calendar, () -> {
                 a.note(v.isEmpty() ? label(key) + ": none" : "Saved."); if (key.equals(picking)) back(); else if (a.on(-1, SettingsActivity.HOUSEHOLD)) a.refresh(); });
         }).show();
     }
     /** Saved on the worker, then the page drawn again in place (as before, the same words when it can't be saved). */
     private void saveFlag(String key, boolean on) {
-        change(config -> config.put(key, on), () -> {
-            if (key.equals("alarms")) a.getSharedPreferences(HouseholdSettings.PREFS, 0).edit().putBoolean(AlarmWatch.SHOWN, on).apply();   // Home's notice reads this
-            if (a.on(-1, SettingsActivity.HOUSEHOLD)) a.refresh(); });
+        // Home's "Alarms off on this TV" notice reads this mirror: written with the save itself, even if Settings closed.
+        Saved shown = key.equals("alarms") ? app -> app.getSharedPreferences(HouseholdSettings.PREFS, 0).edit().putBoolean(AlarmWatch.SHOWN, on).apply() : null;
+        change(config -> config.put(key, on), shown, () -> { if (a.on(-1, SettingsActivity.HOUSEHOLD)) a.refresh(); });
     }
     /** The household record keeps the ID HouseholdService reads, its plain name for display, and which items were decided. */
     static void put(JSONObject config, String key, String id, String name) throws Exception {

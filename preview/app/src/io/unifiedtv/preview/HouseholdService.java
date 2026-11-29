@@ -37,7 +37,33 @@ public final class HouseholdService extends Service {
     private final Runnable timeout=this::dismiss,reconnect=this::connect;
     /** A camera asked for while Home Assistant was away is only opened if the connection returns within this time. */
     private static final long CAMERA_REQUEST_MS=45000;
-    @Override public void onCreate(){super.onCreate();windows=(WindowManager)getSystemService(WINDOW_SERVICE);
+    /** True from this service's onCreate to its onDestroy, in this process. */
+    static volatile boolean running;
+    /** Where Home's start-up check runs ({@link #ensure}); tests run it on the calling thread. */
+    static volatile java.util.concurrent.Executor ensureLane=Lanes.io();
+    /**
+     * Home starting (rule 7: alerts never silently off): household alerts that are set up but not running are started
+     * again. A force-stop, a crash loop or an update ends this service, and Android doesn't restart a stopped app's sticky
+     * service, so without this the doorbell and smoke or carbon monoxide alerts would stay off until someone opened
+     * Settings. The condition is the setup paths' own (PhoneSetup.restartAlerts, Start household alerts): not stopped by an
+     * adult, allowed over other apps, and Home Assistant set up. Only a queued job on the main thread; the encrypted store
+     * is read on the shared worker. Never at boot: only when Unified TV's Home itself starts.
+     */
+    static void ensure(Context c){
+        if(running)return;
+        Context app=c.getApplicationContext();
+        try{ensureLane.execute(()->ensureNow(app));}catch(RuntimeException ignored){/* checked again next time Home starts */}
+    }
+    /** The check itself, on a worker: true when it asked Android to start the alerts. */
+    static boolean ensureNow(Context c){
+        try{
+            if(running||c.getSharedPreferences("unified-tv-preview",0).getBoolean(AlarmWatch.STOPPED,false))return false;
+            if(!Settings.canDrawOverlays(c)||!HubBuilder.homeAssistant(c)||running)return false;
+            c.startForegroundService(new Intent(c,HouseholdService.class));
+            return true;
+        }catch(RuntimeException e){return false;}
+    }
+    @Override public void onCreate(){super.onCreate();running=true;windows=(WindowManager)getSystemService(WINDOW_SERVICE);
         NotificationManager manager=(NotificationManager)getSystemService(NOTIFICATION_SERVICE);
         manager.createNotificationChannel(new NotificationChannel("household","Household alerts",NotificationManager.IMPORTANCE_LOW));
         update("Connecting to household alerts");
@@ -431,6 +457,6 @@ public final class HouseholdService extends Service {
         streamId=0;streamWanted=false;policy.dismiss();dismissViews();
         String later=policy.release(System.currentTimeMillis());if(later!=null&&!stopped)reminder(later);
     }
-    @Override public void onDestroy(){stopped=true;main.removeCallbacksAndMessages(null);if(socket!=null)socket.cancel();dismiss();removeAlarmScreen();removeView(alarmBanner,()->alarmBanner=null);removeView(warningToast,()->warningToast=null);removeView(personToast,()->personToast=null);if(client!=null)client.dispatcher().executorService().shutdown();super.onDestroy();}
+    @Override public void onDestroy(){running=false;stopped=true;main.removeCallbacksAndMessages(null);if(socket!=null)socket.cancel();dismiss();removeAlarmScreen();removeView(alarmBanner,()->alarmBanner=null);removeView(warningToast,()->warningToast=null);removeView(personToast,()->personToast=null);if(client!=null)client.dispatcher().executorService().shutdown();super.onDestroy();}
     @Override public IBinder onBind(Intent i){return null;}
 }

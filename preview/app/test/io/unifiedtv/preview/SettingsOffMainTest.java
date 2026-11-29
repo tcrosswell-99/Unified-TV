@@ -51,7 +51,7 @@ public class SettingsOffMainTest {
         Vault.mainThreadReads.set(0);OffMain.strict=true;
     }
     @After public void stop(){OffMain.strict=false;Vault.testKey=null;Capabilities.forTests=null;app.getSharedPreferences("vault",0).edit().clear().commit();
-        LibraryFolders.testStore=null;HouseholdPage.snapshotForTests=null;LibraryCollector.reset();LibraryIndex.browser=DlnaClient::browse;}
+        LibraryFolders.testStore=null;HouseholdPage.snapshotForTests=null;LibraryCollector.reset();LibraryIndex.browser=DlnaClient::browse;LibraryPage.forgetForTests();}
     /** A read made the way the app makes it: on another thread, never the main one. */
     private <T> T off(java.util.concurrent.Callable<T> work)throws Exception{java.util.concurrent.ExecutorService e=java.util.concurrent.Executors.newSingleThreadExecutor();
         try{return e.submit(work).get(10,java.util.concurrent.TimeUnit.SECONDS);}finally{e.shutdownNow();}}

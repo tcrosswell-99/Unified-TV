@@ -76,6 +76,22 @@ public class HomeStartupTest {
         assertEquals("fully shown after it",1f,shown(at+400),0.001f);
         draw();
     }
+    /** Memory pass: Home hidden and trimmed while the picture decodes keeps nothing of it; shown again, it is read again. */
+    @Test public void aPictureLandingAfterHomeWasHiddenIsLetGo()throws Exception{
+        CountDownLatch gate=new CountDownLatch(1);List<Thread> decodes=Collections.synchronizedList(new ArrayList<>());
+        UnifiedPreviewActivity.coastDecodeForTests=t->{decodes.add(t);try{gate.await(10,TimeUnit.SECONDS);}catch(InterruptedException ignored){}};
+        open();
+        until("the decode has started",()->!decodes.isEmpty());
+        controller.get().onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);   // Home hidden: trim(true)
+        gate.countDown();
+        until("the decode has landed",()->{try{return !(Boolean)field("coastLoading");}catch(Exception e){throw new AssertionError(e);}});
+        assertNull("hidden: the picture isn't kept",field("coast"));
+        assertEquals("and it isn't decoded again while hidden",1,decodes.size());
+        controller.pause().resume();   // shown again: refresh() reads it again
+        until("the picture is back once Home shows again",this::coast);
+        assertEquals(2,decodes.size());
+        draw();
+    }
     @Test public void withReduceMotionThePictureAppearsWithoutAFade()throws Exception{
         prefs().edit().putBoolean("reduceMotion",true).commit();
         open();

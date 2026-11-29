@@ -40,7 +40,7 @@ import java.util.function.LongSupplier;
  *
  * <p>Installing: only when an adult presses the row (or the notification, which opens that row). The APK is downloaded
  * into the app's own storage within {@link Updates#MAX_APK_BYTES}, then read back with PackageManager: it must be the
- * launcher, newer, and signed with exactly the installed app's certificate ({@link Updates#refusal}); otherwise it is
+ * launcher, newer, and signed with the household's key, the installed app's own or one it rotated to ({@link Updates#refusal}); otherwise it is
  * deleted and the reason shown. Then it goes to Android's own installer (a PackageInstaller session that requires the
  * household's confirmation), whose prompt the household answers; the first time Android may also ask to allow installs
  * from Unified TV. Nothing is ever installed silently, and never over the clean-up's debugging link.
@@ -147,7 +147,7 @@ final class UpdateCheck {
         try { return c.getPackageManager().getPackageInfo(c.getPackageName(), 0).getLongVersionCode(); } catch (Exception e) { return Long.MAX_VALUE; }
     }
 
-    /** One calm notification: no sound or pop-up; pressing it opens Settings at this row, which asks the adult PIN. */
+    /** One calm notification: no sound or pop-up; pressing it opens Settings at this row, which asks the adult PIN if one is set (in Kids it says to ask an adult). */
     private static void notice(Context c, Updates.Offer offer) {
         NotificationManager m = c.getSystemService(NotificationManager.class);
         if (m == null || !m.areNotificationsEnabled()) return;
@@ -173,15 +173,28 @@ final class UpdateCheck {
         if (installing) { words.accept("The update is already downloading."); return; }
         installing = true;
         Context app = c.getApplicationContext();
-        lane.execute(() -> {
-            File file = new File(new File(app.getFilesDir(), "updates"), "next.apk");
-            try {
-                words.accept(prepare(app, offer, file));
-            } finally {
-                installing = false;
-            }
-        });
+        try {
+            lane.execute(() -> {
+                File file = new File(new File(app.getFilesDir(), "updates"), "next.apk");
+                String said;
+                try {
+                    said = prepare(app, offer, file);
+                } finally {
+                    installing = false;   // before the words reach the page, so it never stays on "Downloading…"
+                }
+                // Kept for the page even when Settings has closed. A hand-over's words were kept before Android was asked,
+                // so its answer (UpdateInstallReceiver) is what the page says afterwards.
+                if (!HANDED.equals(said)) prefs(app).edit().putString(Updates.RESULT, said).apply();
+                words.accept(said);
+            });
+        } catch (RuntimeException e) {
+            installing = false;
+            words.accept("The update couldn't be downloaded. Nothing was installed; try again later.");
+        }
     }
+
+    /** The update was checked and given to Android's installer; Android's own prompt follows (UpdateInstallReceiver). */
+    static final String HANDED = "Unified TV checked the update and gave it to Android's installer. Nothing installs until you confirm.";
 
     /** Download, check and hand over; returns what to tell the household. The file is deleted unless Android has it. */
     static String prepare(Context c, Updates.Offer offer, File file) {
@@ -192,8 +205,9 @@ final class UpdateCheck {
             http.download(offer.url, file, Updates.MAX_APK_BYTES);
             String no = inspect(c, file);
             if (no != null) return no;
+            prefs(c).edit().putString(Updates.RESULT, HANDED).apply();
             commit(c, file);
-            return "Android will now ask you to confirm the update. The first time, it may ask you to allow installs from Unified TV: choose Allow, then confirm. Your settings stay.";
+            return HANDED;
         } catch (IOException e) {
             String m = e.getMessage();
             return m != null && m.startsWith("The download") ? m + " Nothing was installed." : "The update couldn't be downloaded. Nothing was installed; try again later.";
@@ -204,37 +218,60 @@ final class UpdateCheck {
         }
     }
 
-    /** Why the downloaded APK must not be installed, or null: from the file itself, never from its name. */
+    /**
+     * Both ways of reading certificates at once: on Android 9 and 10 an archive's {@code signingInfo} can come back empty
+     * unless the older {@code GET_SIGNATURES} is asked for too.
+     */
+    @SuppressWarnings("deprecation")
+    static final int SIGNING_FLAGS = PackageManager.GET_SIGNING_CERTIFICATES | PackageManager.GET_SIGNATURES;
+
+    /** Why the downloaded APK must not be installed, or null: from the file itself, never from its name. Every signer is
+     *  compared ({@link Updates#trusted}), so asking for the older signatures too is not the single-certificate check lint
+     *  warns about. */
+    @android.annotation.SuppressLint("PackageManagerGetSignatures")
     static String inspect(Context c, File file) {
         PackageManager pm = c.getPackageManager();
-        PackageInfo apk = pm.getPackageArchiveInfo(file.getPath(), PackageManager.GET_SIGNING_CERTIFICATES);
-        List<byte[]> apkSigners = signers(apk);
-        if (apk != null && apkSigners.isEmpty()) {
-            // Some Android versions read an archive's certificates only the older way.
-            @SuppressWarnings("deprecation") PackageInfo old = pm.getPackageArchiveInfo(file.getPath(), PackageManager.GET_SIGNATURES);
-            apkSigners = signers(old);
-        }
-        List<byte[]> mine;
+        PackageInfo apk = pm.getPackageArchiveInfo(file.getPath(), SIGNING_FLAGS);
+        Updates.Signers apkSigners = signing(apk);
+        Updates.Signers mine;
         long installed;
         try {
-            PackageInfo me = pm.getPackageInfo(c.getPackageName(), PackageManager.GET_SIGNING_CERTIFICATES);
-            mine = signers(me);
+            PackageInfo me = pm.getPackageInfo(c.getPackageName(), SIGNING_FLAGS);
+            // Like with like: when the download could only be read the older way, so is this app.
+            mine = apkSigners.legacy ? legacy(me) : signing(me);
             installed = me.getLongVersionCode();
         } catch (PackageManager.NameNotFoundException e) {
-            mine = new ArrayList<>();
+            mine = Updates.Signers.of(null);
             installed = Long.MAX_VALUE;
         }
         return Updates.refusal(apk == null ? null : apk.packageName, apk == null ? 0 : apk.getLongVersionCode(), apkSigners, installed, mine, file.length());
     }
 
-    /** The certificates that signed this package now (not past ones), as bytes; empty when none could be read. */
+    /**
+     * Who signed this package: from {@code signingInfo} (Android 9 and later): the current signer and, for one signer,
+     * its certificate history (oldest first, so a rotated key's lineage), or several signers as they are. When Android
+     * gave no {@code signingInfo}, the older {@code signatures} (marked legacy). Empty when nothing could be read.
+     */
+    static Updates.Signers signing(PackageInfo info) {
+        if (info == null) return Updates.Signers.of(null);
+        android.content.pm.SigningInfo s = info.signingInfo;
+        if (s != null) {
+            boolean multiple = s.hasMultipleSigners();
+            List<byte[]> current = bytes(s.getApkContentsSigners());
+            if (!current.isEmpty()) return new Updates.Signers(current, multiple ? null : bytes(s.getSigningCertificateHistory()), multiple, false);
+        }
+        return legacy(info);
+    }
+
+    /** The older {@code signatures} only (for a rotated app, Android names its oldest certificate there). */
     @SuppressWarnings("deprecation")
-    static List<byte[]> signers(PackageInfo info) {
+    static Updates.Signers legacy(PackageInfo info) {
+        List<byte[]> current = bytes(info == null ? null : info.signatures);
+        return new Updates.Signers(current, null, current.size() > 1, true);
+    }
+
+    private static List<byte[]> bytes(Signature[] s) {
         List<byte[]> out = new ArrayList<>();
-        if (info == null) return out;
-        Signature[] s = null;
-        if (info.signingInfo != null) s = info.signingInfo.getApkContentsSigners();
-        if ((s == null || s.length == 0) && info.signatures != null) s = info.signatures;
         if (s != null) for (Signature one : s) if (one != null) out.add(one.toByteArray());
         return out;
     }

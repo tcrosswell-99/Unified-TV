@@ -37,7 +37,7 @@ public class SettingsFoundationsJourneyTest {
     private static void ok(AlertDialog d){d.getButton(AlertDialog.BUTTON_POSITIVE).performClick();idle();}
 
     @Before public void clean(){app=RuntimeEnvironment.getApplication();prefs().edit().clear().commit();EventLog.clear(app);app.getSharedPreferences(PlayerActivity.RESUME_PREFS,0).edit().clear().commit();SettingsBackup.discard();}
-    @After public void reset(){SettingsActivity.haForTests=null;LibraryFolders.testStore=null;LibraryIndex.browser=DlnaClient::browse;SettingsBackup.discard();}
+    @After public void reset(){SettingsActivity.haForTests=null;LibraryFolders.testStore=null;LibraryIndex.browser=DlnaClient::browse;SettingsBackup.discard();LibraryPage.forgetForTests();}
 
     // SET-025 + SET-073: a new text size is a preview that goes back by itself, unless kept.
     @Test public void aNewTextSizeRevertsAfterFifteenSecondsUnlessKept(){
@@ -160,6 +160,27 @@ public class SettingsFoundationsJourneyTest {
             LibraryJourneyTest.until("the folders left this TV",()->store.read(LibraryFolders.STORE).length()==0&&find(root(a),"Forget this media server")==null);
             assertFalse(prefs().contains(MediaSources.NAME));
         }
+    }
+    /** Back while a rescan runs: a Forget asked for behind it still happens, after the rescan, once Settings has closed. */
+    @Test public void forgetQueuedBehindARescanStillHappensAfterBack()throws Exception{
+        LibraryJourneyTest.MapStore store=new LibraryJourneyTest.MapStore();LibraryFolders.testStore=store;
+        FakeServer fake=new FakeServer().folder("0","v","Video");
+        java.util.concurrent.CountDownLatch entered=new java.util.concurrent.CountDownLatch(1),gate=new java.util.concurrent.CountDownLatch(1);
+        // Only the page's own rescan waits (its lane names the thread), so the background collector is never held up.
+        LibraryIndex.browser=(source,id,offset)->{if("library-changes".equals(Thread.currentThread().getName())){entered.countDown();gate.await(10,java.util.concurrent.TimeUnit.SECONDS);}return fake.browse(source,id,offset);};
+        LibraryFolders.save(app,FakeServer.source(),Collections.singletonList(new LibraryFolders.Folder("v","Video",null,false)));
+        var c=Robolectric.buildActivity(SettingsActivity.class).setup();
+        try{
+            SettingsActivity a=c.get();open(a,"Library & Media");
+            LibraryJourneyTest.until("the media server's rows",()->find(root(a),"Rescan the folders now")!=null);
+            press(a,"Rescan the folders now");
+            assertTrue("the rescan is walking the folders",entered.await(10,java.util.concurrent.TimeUnit.SECONDS));
+            press(a,"Forget this media server");ok(dialog());
+            assertTrue("Forget waits for the rescan asked first",store.read(LibraryFolders.STORE).length()>0);
+        }finally{c.pause().stop().destroy();}   // Back: Settings closes while the rescan still runs
+        gate.countDown();
+        LibraryJourneyTest.until("the folders left this TV after Back",()->store.read(LibraryFolders.STORE).length()==0);
+        assertFalse(prefs().contains(MediaSources.NAME));
     }
     // SET-021: a dock app that's gone is listed; removing it changes Home only.
     @Test public void aMissingDockAppCanBeRemovedOrReplaced(){

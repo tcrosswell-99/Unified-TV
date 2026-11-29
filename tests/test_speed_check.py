@@ -114,6 +114,28 @@ MEMINFO_OLD = """** MEMINFO in pid 99 [io.unifiedtv.preview] **
         TOTAL    58000    50000     4000        0    52000    41000    11000
 """
 
+# `dumpsys activity services <pkg>` on Android 10 and 11, with Unified TV's alert service running, and with none.
+SERVICES_RUNNING = """ACTIVITY MANAGER SERVICES (dumpsys activity services)
+  User 0 active services:
+  * ServiceRecord{3f1a2b4 u0 io.unifiedtv.launcher.devicecheck/io.unifiedtv.preview.HouseholdService}
+    intent={cmp=io.unifiedtv.launcher.devicecheck/io.unifiedtv.preview.HouseholdService}
+    packageName=io.unifiedtv.launcher.devicecheck
+    processName=io.unifiedtv.launcher.devicecheck
+    isForeground=true foregroundId=42 foregroundNoti=Notification(channel=household ...)
+    createTime=-2h3m10s startingBgTimeout=--
+    startRequested=true delayedStop=false stopIfKilled=false callStart=true lastStartId=1
+"""
+SERVICES_OTHER_ONLY = """ACTIVITY MANAGER SERVICES (dumpsys activity services)
+  User 0 active services:
+  * ServiceRecord{77aa001 u0 io.unifiedtv.launcher.devicecheck/io.unifiedtv.preview.KidsGuardService}
+    intent={cmp=io.unifiedtv.launcher.devicecheck/io.unifiedtv.preview.KidsGuardService}
+"""
+SERVICES_NONE = """ACTIVITY MANAGER SERVICES (dumpsys activity services)
+  (nothing)
+"""
+SERVICES_PREVIEW = """  * ServiceRecord{1b2c3d4 u0 io.unifiedtv.preview/.HouseholdService}
+"""
+
 DEVICES = """List of devices attached
 tv.example:5555\tdevice
 other.example:5555\toffline
@@ -161,6 +183,15 @@ class ParsingTest(unittest.TestCase):
         for bad in ("tv.example", "tv.example:0", "tv.example:99999", "tv.example:5555 shell reboot", "", None):
             self.assertFalse(sc.valid_device(bad), bad)
 
+    def test_the_alert_service_is_read_from_the_services_dump(self):
+        self.assertTrue(sc.parse_alerts(SERVICES_RUNNING, PKG))
+        self.assertTrue(sc.parse_alerts(SERVICES_PREVIEW, "io.unifiedtv.preview"), "the short form Android prints for the preview")
+        self.assertFalse(sc.parse_alerts(SERVICES_NONE, PKG))
+        self.assertFalse(sc.parse_alerts(SERVICES_OTHER_ONLY, PKG), "another Unified TV service is not the alerts")
+        self.assertFalse(sc.parse_alerts(SERVICES_RUNNING, "io.unifiedtv.launcher"), "another build's service doesn't count")
+        self.assertFalse(sc.parse_alerts("", PKG))
+        self.assertIsNone(sc.parse_alerts(None, PKG), "no answer: not known")
+
     def test_version_and_median(self):
         self.assertEqual(sc.parse_version("    versionCode=5 minSdk=28\n    versionName=0.5-preview-devicecheck\n"), "0.5-preview-devicecheck")
         self.assertEqual(sc.median_ms([1300, None, 1100, 1200]), 1200)
@@ -170,8 +201,11 @@ class ParsingTest(unittest.TestCase):
 
 class FakeTv:
     """Answers like a TV and records every command, so the test can say what the check would run."""
-    def __init__(self, home_is_this_app=False):
+    def __init__(self, home_is_this_app=False, alerts=False):
         self.device, self.commands, self.home_is_this_app, self.cold = DEVICE, [], home_is_this_app, 0
+        # alerts: False (not set up), True (running, and back again once Unified TV opens), None (no answer),
+        # "stays-off" (running, then gone after a force-stop)
+        self.alerts, self.stopped = alerts, False
 
     def adb(self, *args, timeout=60):
         self.commands.append(("adb",) + args)
@@ -183,6 +217,13 @@ class FakeTv:
             return {"ro.product.model": "BRAVIA 4K VH2\n", "ro.build.version.release": "10\n", "ro.build.id": "QTG3.200305.006.S292\n"}[args[1]]
         if args[:2] == ("dumpsys", "package"):
             return "    versionName=0.5-preview-devicecheck\n"
+        if args[:3] == ("dumpsys", "activity", "services"):
+            if self.alerts is None:
+                return None
+            running = self.alerts is True or (self.alerts == "stays-off" and not self.stopped)
+            return SERVICES_RUNNING if running else SERVICES_NONE
+        if args[:2] == ("am", "force-stop"):
+            self.stopped = True
         if args[:2] == ("am", "start"):
             if self.cold < 3:
                 self.cold += 1
@@ -196,10 +237,10 @@ class FakeTv:
 
 
 class MeasureTest(unittest.TestCase):
-    def run_check(self, tv):
+    def run_check(self, tv, allow_cold=False):
         out = io.StringIO()
         with redirect_stdout(out):
-            result = sc.measure(tv, PKG, 3, 10, wait_for_enter=lambda prompt: "", sleep=lambda s: None)
+            result = sc.measure(tv, PKG, 3, 10, wait_for_enter=lambda prompt: "", sleep=lambda s: None, allow_cold=allow_cold)
         return result, out.getvalue()
 
     def test_the_whole_check_reads_and_prints_one_table_and_one_line(self):
@@ -237,6 +278,48 @@ class MeasureTest(unittest.TestCase):
                 self.assertEqual(c, ("input", "keyevent", "KEYCODE_HOME"), "only the remote's Home key, for a warm start")
             if c[0] == "dumpsys" and c[1] in ("gfxinfo", "meminfo", "package"):
                 self.assertEqual(c[2], PKG)
+
+    def test_running_alerts_skip_cold_starts_and_nothing_is_stopped(self):
+        tv = FakeTv(alerts=True)
+        result, said = self.run_check(tv)
+        self.assertFalse([c for c in tv.commands if c[:2] == ("am", "force-stop")], "no force-stop while alerts run")
+        self.assertEqual(result["cold"], [])
+        self.assertIn("Cold starts skipped: they would stop doorbell and alarm alerts", said)
+        self.assertIn("--allow-cold-start", said)
+        self.assertEqual(len(result["warm"]), 3, "warm starts are still measured")
+        self.assertEqual(result["gfx"]["frames"], 284)
+        self.assertEqual(result["mem"]["pss"], 67153)
+        self.assertIn("Cold starts skipped", sc.table(result))
+        self.assertIn("cold=skipped", sc.paste_line(result))
+        self.assertEqual(tv.commands[4], ("dumpsys", "activity", "services", PKG), "the alerts are read before anything starts")
+
+    def test_no_answer_about_the_alerts_counts_as_running(self):
+        tv = FakeTv(alerts=None)
+        result, said = self.run_check(tv)
+        self.assertFalse([c for c in tv.commands if c[:2] == ("am", "force-stop")])
+        self.assertIn("couldn't tell", said)
+        self.assertIn("cold=skipped", sc.paste_line(result))
+
+    def test_allow_cold_start_warns_then_opens_unified_tv_again_and_checks_the_alerts(self):
+        tv = FakeTv(alerts=True)
+        result, said = self.run_check(tv, allow_cold=True)
+        self.assertIn("--allow-cold-start: each cold start stops Unified TV", said)
+        self.assertLess(said.index("--allow-cold-start: each"), said.index("Cold start 1 of 3"), "warned before the first stop")
+        stops = [i for i, c in enumerate(tv.commands) if c[:2] == ("am", "force-stop")]
+        self.assertEqual(len(stops), 3)
+        after = tv.commands[stops[-1] + 1:]
+        self.assertEqual(after[0][:2], ("am", "start"), "the last cold start opens it")
+        self.assertEqual(after[1][:2], ("am", "start"), "then it is opened again, so its alerts start again")
+        self.assertEqual(after[2], ("dumpsys", "activity", "services", PKG), "and the alerts are checked")
+        self.assertTrue(result["alerts_back"])
+        self.assertIn("alerts are running again", said)
+        self.assertEqual(result["cold"], [1834, 1834, 1834])
+
+    def test_alerts_that_dont_come_back_are_said_plainly(self):
+        result, said = self.run_check(FakeTv(alerts="stays-off"), allow_cold=True)
+        self.assertFalse(result["alerts_back"])
+        self.assertIn("didn't come back", said)
+        self.assertIn("open Unified TV", said)
 
     def test_when_the_app_is_the_tvs_home_warm_start_says_why(self):
         result, _ = self.run_check(FakeTv(home_is_this_app=True))

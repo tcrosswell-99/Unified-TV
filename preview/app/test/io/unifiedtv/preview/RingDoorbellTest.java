@@ -190,6 +190,49 @@ public class RingDoorbellTest {
             assertTrue("the list says it too",shows(root(a),HouseholdPage.NO_RING));assertFalse(shows(root(a),"Amazon Kids"));
         }
     }
+    private static Lanes.Lane saves(SettingsActivity a)throws Exception{
+        java.lang.reflect.Field f=HouseholdPage.class.getDeclaredField("saves");f.setAccessible(true);return (Lanes.Lane)f.get(household(a));
+    }
+    private static void until(String what,java.util.function.BooleanSupplier done)throws Exception{for(int n=0;n<500&&!done.getAsBoolean();n++){Thread.sleep(10);idle();}assertTrue(what,done.getAsBoolean());}
+    /** Switching alarms back on mirrors "shown" for Home's notice with the save itself, even when Settings closed first. */
+    @Test public void theAlarmsMirrorIsWrittenWithTheSaveEvenAfterSettingsCloses()throws Exception{
+        new Vault(app).save("household",new JSONObject().put("alarms",false));
+        android.content.SharedPreferences p=app.getSharedPreferences("unified-tv-preview",0);p.edit().putBoolean(AlarmWatch.SHOWN,false).commit();
+        java.util.concurrent.CountDownLatch gate=new java.util.concurrent.CountDownLatch(1);
+        ActivityController<SettingsActivity> c=page(true);
+        try{SettingsActivity a=c.get();
+            until("the record read",()->button(root(a),"Off on this TV — choose to switch on")!=null);
+            saves(a).execute(()->{try{gate.await(10,java.util.concurrent.TimeUnit.SECONDS);}catch(InterruptedException ignored){}});   // the save waits behind this
+            button(root(a),"Off on this TV — choose to switch on").performClick();
+        }finally{c.pause().stop().destroy();}   // Back before the save lands: the page's own callback never runs
+        gate.countDown();
+        until("Home's notice follows the saved record",()->p.getBoolean(AlarmWatch.SHOWN,false));
+        assertTrue(new Vault(app).read("household").optBoolean("alarms",false));
+    }
+    /** A record that can't be read (here: another key) is never saved over, by a change or by the automatic choice. */
+    @Test public void aRecordThatCantBeReadIsNeverSavedOver()throws Exception{
+        new Vault(app).save("household",new JSONObject().put("alarms",true).put("door","event.old_door"));
+        String raw=app.getSharedPreferences("vault",0).getString("household","");
+        Vault.testKey=VaultTest.aes();   // the Keystore now turns the record down
+        org.robolectric.shadows.ShadowToast.reset();
+        try(ActivityController<SettingsActivity> c=page(true)){SettingsActivity a=c.get();
+            until("the automatic doorbell choice says it couldn't save",()->SetupPages.SAVE_FAILED.equals(org.robolectric.shadows.ShadowToast.getTextOfLatestToast()));
+            assertEquals("nothing saved over the record",raw,app.getSharedPreferences("vault",0).getString("household",""));
+            org.robolectric.shadows.ShadowToast.reset();
+            button(root(a),"On — found").performClick();idle();
+            ShadowAlertDialog.getLatestAlertDialog().getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
+            until("switching alarms off says it couldn't save",()->SetupPages.SAVE_FAILED.equals(org.robolectric.shadows.ShadowToast.getTextOfLatestToast()));
+            assertEquals("still the record as it was",raw,app.getSharedPreferences("vault",0).getString("household",""));
+        }
+    }
+    @Test public void aMissingRecordIsStillAnEmptyOne()throws Exception{
+        assertEquals(0,HouseholdPage.saved(app).length());
+        new Vault(app).save("household",new JSONObject().put("alarms",false));
+        assertFalse(HouseholdPage.saved(app).optBoolean("alarms",true));
+        Vault.testKey=VaultTest.aes();
+        try{HouseholdPage.saved(app);fail("a record that can't be read throws");}catch(Exception expected){}
+        assertEquals("drawing still gets an empty record",0,HouseholdPage.read(app).length());
+    }
     @Test public void theXboxListPutsXboxFirst()throws Exception{
         try(ActivityController<SettingsActivity> c=page(true)){SettingsActivity a=c.get();
             button(root(a),"Turn on the Xbox from this TV:").performClick();idle();

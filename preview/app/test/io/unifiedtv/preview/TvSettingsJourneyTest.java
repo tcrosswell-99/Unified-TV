@@ -43,7 +43,7 @@ public class TvSettingsJourneyTest {
     private static Capabilities.Facts preview(){Capabilities.Facts f=new Capabilities.Facts();f.sdk=30;f.release="11";f.outputs=true;return f;}
 
     @Before public void clean(){app=RuntimeEnvironment.getApplication();prefs().edit().clear().commit();ShadowAlertDialog.reset();Posters.reset();}
-    @After public void reset(){Capabilities.forTests=null;SettingsActivity.haForTests=null;Posters.get(app).forgetChoices();Posters.reset();}
+    @After public void reset(){Capabilities.forTests=null;SettingsActivity.haForTests=null;Posters.get(app).forgetChoices();Posters.reset();LibraryPage.forgetForTests();}
 
     // --- SET-006 / SET-003
     @Test public void whatThisTvCanDoListsEveryFeatureByStateInsideTheSheet(){

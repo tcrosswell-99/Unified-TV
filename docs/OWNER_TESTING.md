@@ -335,7 +335,7 @@ Leave Home on screen for the first run, then repeat while moving along the dock,
 
 ## Speed check (start-up and moving along the dock)
 
-`preview/tools/speed_check.py` times how quickly Unified TV's Home starts and how smoothly focus moves, from the PC. It needs only Python (no `tools/requirements.txt`) and the `adb` from the PC setup above. It is read-only: it stops and starts **only** the Unified TV build it measures, presses the remote's Home key for the warm starts, and reads Android's own frame and memory counters. It never changes a TV setting, never stops or opens another app, and never prints the TV's address or serial number. If it had to connect to the TV itself, it disconnects at the end; otherwise the connection is left as it was. **Not tested on a television yet.**
+`preview/tools/speed_check.py` times how quickly Unified TV's Home starts and how smoothly focus moves, from the PC. It needs only Python (no `tools/requirements.txt`) and the `adb` from the PC setup above. It changes no setting: it stops and starts **only** the Unified TV build it measures, presses the remote's Home key for the warm starts, and reads Android's own frame and memory counters. A cold start stops Unified TV completely, and with it doorbell and smoke or carbon monoxide alerts until Unified TV opens again, so while those alerts are running the check skips the cold starts and says so (*Cold starts skipped: they would stop doorbell and alarm alerts*); it still measures warm starts, frames and memory. Add `--allow-cold-start` to measure cold starts anyway: it warns first, opens Unified TV again straight after (which starts the alerts again) and says whether they came back. It never changes a TV setting, never stops or opens another app, and never prints the TV's address or serial number. If it had to connect to the TV itself, it disconnects at the end; otherwise the connection is left as it was. **Not tested on a television yet.**
 
 ```powershell
 $env:Path = "$HOME\platform-tools;$env:Path"
@@ -345,7 +345,7 @@ python preview\tools\speed_check.py --device $tv
 
 It measures the review build (`io.unifiedtv.launcher.devicecheck`, installed as in [Review build of the launcher](#review-build-of-the-launcher-safe-beside-everything-else)); add `--package io.unifiedtv.preview` to measure the preview instead.
 
-1. **Cold starts:** three times, Unified TV is stopped and started again. The TV shows Home each time.
+1. **Cold starts:** three times, Unified TV is stopped and started again. The TV shows Home each time. With doorbell and alarm alerts running, these are skipped unless you added `--allow-cold-start` (then, afterwards, the PC says *Doorbell and alarm alerts are running again*; if it says they didn't come back, open Unified TV and check Settings > Notifications & Doorbell).
 2. **Warm starts:** three times, the TV's own Home screen appears for a moment, then Unified TV again. (If Unified TV is your TV's Home, the warm starts are skipped and the table says why.)
 3. **Moving along the dock:** when the PC says so, press Enter on the PC, then press Right along the dock on the remote, again and again or held, for 10 seconds, until the PC says **Done**.
 
