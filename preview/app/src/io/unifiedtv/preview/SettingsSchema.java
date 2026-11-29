@@ -99,6 +99,8 @@ final class SettingsSchema {
         s.add(new Setting(FixtureFeed.TEAM,"Your team",SMART_HOME,Type.STRING,"",v->((String)v).isEmpty()||((String)v).length()<=2000&&((String)v).startsWith("{"),v->{Fixtures.Team t=Fixtures.Team.read((String)v);return t==null?"None":t.displayName;},true));
         // Privacy & Data
         s.add(bool(EventLog.ON,"Keep an event log",PRIVACY,true));
+        // The launcher's opt-in update check: a reset turns it off again (it asks GitHub once a day when on)
+        s.add(bool(Updates.ON,"Check for updates",PRIVACY,false));
         ALL=Collections.unmodifiableList(s);
         for(Setting x:ALL)BY_KEY.put(x.key,x);
     }
