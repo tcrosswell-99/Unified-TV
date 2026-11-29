@@ -19,6 +19,8 @@ import java.util.concurrent.*;
  * (address, connection type, pasting a token on the TV) live only under Advanced.
  */
 final class SetupPages {
+    /** One message for a save the encrypted store refused (Settings, setup and the household page). */
+    static final String SAVE_FAILED = "Couldn't save on this TV. Nothing was changed.";
     private final SettingsActivity a;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     /** This visit's look at Home Assistant: null while checking or looking. */
@@ -28,6 +30,12 @@ final class SetupPages {
     private PhoneSetup phone;
     /** The Home Assistant phone setup found, as the household knows it (PhoneSetup.haName); null until looked. */
     private String haShown; private boolean haNaming;
+    /** Home Assistant: Advanced, this visit: what it shows of the saved record (never the token); null until read. */
+    private HaRecord haRecord; private boolean haReading;
+    private static final class HaRecord {
+        final String base, how; final boolean httpConsent, saved;
+        HaRecord(JSONObject ha) { base = ha.optString("base"); how = ha.optString("how"); httpConsent = ha.optBoolean("httpConsent"); saved = HubBuilder.homeAssistant(ha); }
+    }
     /** Team picker inside its task: a league opened, or the letters searched; Back clears them first. */
     private int teamLeague; private String teamQuery, teamProblem; private String teamRows = "";
     /** The last name looked up on TheSportsDB from the picker (only when an adult pressed for it) and what it found. */
@@ -77,6 +85,7 @@ final class SetupPages {
         if (phone != null && !(task != null && task.equals("phone-" + phone.kind))) { phone.stop(); phone = null; }
         if (!SettingsActivity.TEAM.equals(task)) { teamLeague = 0; teamQuery = null; teamAsked = null; teamAnswer = null; }
         if (!SettingsActivity.HOUSEHOLD.equals(task)) household.reset();
+        if (!SettingsActivity.HA_ADVANCED.equals(task)) haRecord = null;
     }
     /** A detail opened from the root: look again this visit. */
     void entered(int category) { if (category == SettingsActivity.SMART_HOME) { haChecked = null; haFound = null; } }
@@ -100,12 +109,12 @@ final class SetupPages {
     }
 
     // ------------------------------------------------------------------ Smart Home
-    static boolean haSaved(android.content.Context c) {
-        try { JSONObject ha = new Vault(c).read("ha"); return ha.optBoolean("enabled") && !ha.optString("token").isEmpty(); } catch (Exception e) { return false; }
-    }
+    /** Home Assistant is set up: HubBuilder.homeAssistant, the one answer (the encrypted store: off the main thread). */
+    static boolean haSaved(android.content.Context c) { return HubBuilder.homeAssistant(c); }
 
     void smartHome() {
-        boolean saved = haSaved(a), kids = Profiles.kids(a);
+        // The remembered answer (HubBuilder.HA): drawn at once, checked again off the main thread, redrawn if it changed.
+        boolean saved = a.yes(HubBuilder.HA), kids = Profiles.kids(a);
         a.section("Home Assistant");
         haLine = a.text(HaStatus.line(saved, haChecked, haFound), 19); haLine.setFocusable(false);
         look(saved);
@@ -141,10 +150,10 @@ final class SetupPages {
             if (ready != null) { haFound = !ready.isEmpty(); if (haLine != null) haLine.setText(HaStatus.line(saved, haChecked, haFound)); return; }
             haLooking = true;
             worker.execute(() -> {
-                boolean any;
-                try { String s = new Vault(app).read("ha").optString("base"); any = !s.isEmpty() || !LocalDiscovery.homeAssistant(app, false).isEmpty(); } catch (Exception e) { any = false; }
-                boolean f = any;
-                a.runOnUiThread(() -> { haLooking = false; haFound = f; if (haLine != null && a.on(SettingsActivity.SMART_HOME, null)) haLine.setText(HaStatus.line(haSaved(a), haChecked, haFound)); });
+                boolean any, now;
+                try { JSONObject ha = new Vault(app).read("ha"); now = HubBuilder.homeAssistant(ha); any = !ha.optString("base").isEmpty() || !LocalDiscovery.homeAssistant(app, false).isEmpty(); } catch (Exception e) { any = false; now = false; }
+                Boolean t = SettingsActivity.haForTests; boolean f = any, s = t != null ? t : now;
+                a.runOnUiThread(() -> { haLooking = false; haFound = f; if (haLine != null && a.on(SettingsActivity.SMART_HOME, null)) haLine.setText(HaStatus.line(s, haChecked, haFound)); });
             });
         }
     }
@@ -154,17 +163,25 @@ final class SetupPages {
             .setMessage("This TV forgets its Home Assistant sign-in. Doorbell and alarm alerts stop on this TV until it is set up again. Nothing changes in Home Assistant itself; you can also remove the TV there.")
             .setPositiveButton("Disconnect", (d, w) -> {
                 try { a.stopService(new android.content.Intent(a, HouseholdService.class)); } catch (RuntimeException ignored) {}
-                new Vault(a).forget("ha"); EventLog.record(a, EventLog.CONNECTION, "Home Assistant disconnected"); haChecked = null; haFound = null; a.note("Home Assistant disconnected."); a.refresh();
+                new Vault(a).forget("ha"); HubBuilder.remember(a, HubBuilder.HA, 0); EventLog.record(a, EventLog.CONNECTION, "Home Assistant disconnected"); haChecked = null; haFound = null; a.note("Home Assistant disconnected."); a.refresh();
             }).setNegativeButton("Cancel", null).show());
     }
 
     // ------------------------------------------------------------------ Advanced (Home Assistant)
+    /** The saved record is read off the main thread: the rows at once, its address lines as soon as it is read. */
     private void haAdvanced() {
-        JSONObject ha; try { ha = new Vault(a).read("ha"); } catch (Exception e) { ha = new JSONObject(); }
-        String base = ha.optString("base");
-        a.text("Address: " + (base.isEmpty() ? "not set (phone setup looks for it)" : base), 17);
-        if (!base.isEmpty()) a.text(base.startsWith("https:") ? "Encrypted connection." : ha.optBoolean("httpConsent") ? "Unencrypted connection on your home network: allowed." : "Unencrypted connection on your home network: not allowed yet.", 15);
-        if (haSaved(a)) a.text("signin".equals(ha.optString("how")) ? "Signed in with Home Assistant. This TV appears in your Home Assistant profile, under Security." : "Using a long-lived token.", 15);
+        HaRecord ha = haRecord;
+        if (ha == null && !haReading) {
+            haReading = true; android.content.Context app = a.getApplicationContext();
+            a.offMain(() -> { JSONObject r; try { r = new Vault(app).read("ha"); } catch (Exception e) { r = new JSONObject(); } return new HaRecord(r); },
+                r -> { haReading = false; haRecord = r; if (a.on(-1, SettingsActivity.HA_ADVANCED)) a.refresh(); });
+        }
+        if (ha != null) {
+            String base = ha.base;
+            a.text("Address: " + (base.isEmpty() ? "not set (phone setup looks for it)" : base), 17);
+            if (!base.isEmpty()) a.text(base.startsWith("https:") ? "Encrypted connection." : ha.httpConsent ? "Unencrypted connection on your home network: allowed." : "Unencrypted connection on your home network: not allowed yet.", 15);
+            if (ha.saved) a.text("signin".equals(ha.how) ? "Signed in with Home Assistant. This TV appears in your Home Assistant profile, under Security." : "Using a long-lived token.", 15);
+        }
         a.button("Set up again on your phone", () -> a.expandTask(SettingsActivity.PHONE_HA));
         a.button("Change the address", this::typeAddress);
         a.button("Paste a token on this TV", this::typeToken);
@@ -193,17 +210,29 @@ final class SetupPages {
                 String base = PhoneFlows.haBase(f.getText().toString());
                 if (base == null) { a.note("That address doesn't look right. Nothing was changed."); return; }
                 consent(base, () -> {
-                    try { JSONObject ha; try { ha = new Vault(a).read("ha"); } catch (Exception e) { ha = new JSONObject(); }
-                        boolean token = !ha.optString("token").isEmpty();
-                        ha.put("base", base).put("kind", "ha").put("httpConsent", base.startsWith("http:")).put("enabled", token);
-                        new Vault(a).save("ha", ha); if (token) PhoneSetup.restartAlerts(a);
-                        haChecked = null; a.note("Address saved."); a.refresh();
-                    } catch (Exception e) { a.note("Couldn't save on this TV. Nothing was changed."); }
+                    // The encrypted store off the main thread; the page hears the result back on it.
+                    android.content.Context app = a.getApplicationContext();
+                    a.offMain(() -> {
+                        try { JSONObject ha; try { ha = new Vault(app).read("ha"); } catch (Exception e) { ha = new JSONObject(); }
+                            boolean token = !ha.optString("token").isEmpty();
+                            ha.put("base", base).put("kind", "ha").put("httpConsent", base.startsWith("http:")).put("enabled", token);
+                            new Vault(app).save("ha", ha); return token ? 1 : 0;
+                        } catch (Exception e) { return -1; }
+                    }, saved -> {
+                        if (saved < 0) { a.note(SAVE_FAILED); return; }
+                        HubBuilder.remember(app, HubBuilder.HA, saved);
+                        if (saved > 0) PhoneSetup.restartAlerts(a);
+                        haChecked = null; haRecord = null; a.note("Address saved."); a.refresh();
+                    });
                 });
             }).show();
     }
+    /** The saved address is read off the main thread first; the dialog opens as soon as it is read. */
     private void typeToken() {
-        String saved; try { saved = new Vault(a).read("ha").optString("base"); } catch (Exception e) { saved = ""; }
+        android.content.Context app = a.getApplicationContext();
+        a.offMain(() -> { try { return new Vault(app).read("ha").optString("base"); } catch (Exception e) { return ""; } }, saved -> { if (!a.isDestroyed()) typeToken(saved); });
+    }
+    private void typeToken(String saved) {
         String base = !saved.isEmpty() ? saved : LocalDiscovery.haFound != null && !LocalDiscovery.haFound.isEmpty() ? LocalDiscovery.haFound.get(0).base : null;
         if (base == null) { a.note("Set the address first, or use phone setup."); return; }
         EditText f = field("Long-lived access token", true);
@@ -214,9 +243,9 @@ final class SetupPages {
                 consent(base, () -> { a.note("Checking with Home Assistant…"); android.content.Context app = a.getApplicationContext(); worker.execute(() -> {
                     int status; try { status = new HaSignIn(app).check(base, token); } catch (Exception e) { status = -1; }
                     String words;
-                    if (status == 200) { try { PhoneSetup.saveHa(app, base, token, base.startsWith("http:"), "token"); words = "Connected to Home Assistant."; } catch (Exception e) { words = "Couldn't save on this TV. Nothing was changed."; } }
+                    if (status == 200) { try { PhoneSetup.saveHa(app, base, token, base.startsWith("http:"), "token"); words = "Connected to Home Assistant."; } catch (Exception e) { words = SAVE_FAILED; } }
                     else words = status == 401 || status == 403 ? "Home Assistant didn't accept that token. Nothing was saved." : "Home Assistant couldn't be reached. Nothing was saved.";
-                    String w2 = words; a.runOnUiThread(() -> { haChecked = null; a.note(w2); a.refresh(); });
+                    String w2 = words; a.runOnUiThread(() -> { haChecked = null; haRecord = null; a.note(w2); a.refresh(); });
                 }); });
             }).show();
     }
@@ -260,7 +289,7 @@ final class SetupPages {
         }
         if (phone.over()) a.button("Start again", () -> { if (phone != null) phone.stop(); phone = null; a.redraw(); });
         else a.button("Cancel", a::back);
-        if (PhoneSetup.TMDB.equals(kind) && TmdbKey.saved(a)) a.button("Remove the film poster key", () -> new AlertDialog.Builder(a).setTitle("Remove the film poster key?")
+        if (PhoneSetup.TMDB.equals(kind) && a.yes(HubBuilder.POSTERS)) a.button("Remove the film poster key", () -> new AlertDialog.Builder(a).setTitle("Remove the film poster key?")
             .setMessage("Film posters and details stop updating. Posters already shown may stay until the library refreshes.").setPositiveButton("Remove", (d, w) -> { TmdbKey.forget(a); a.note("Film poster key removed."); a.refresh(); }).setNegativeButton("Cancel", null).show());
         if (PhoneService.NORDLYNX.equals(kind) && OwnVpn.saved(a)) a.button("Forget the NordVPN key", () -> new AlertDialog.Builder(a).setTitle("Forget the NordVPN key?")
             .setMessage("Unified TV's VPN turns off and the key is removed from this TV. NordVPN's own app is not affected.").setPositiveButton("Forget", (d, w) -> { OwnVpn.forget(a); a.note("NordVPN key forgotten."); a.refresh(); }).setNegativeButton("Cancel", null).show());
@@ -307,9 +336,10 @@ final class SetupPages {
      */
     private void football(boolean kids) {
         a.section("Football");
-        boolean api = FixtureFeed.apiConfigured(a); Fixtures.Team team = FixtureFeed.team(a);
+        // Remembered answers (HubBuilder): the encrypted store is checked again off the main thread.
+        boolean api = a.yes(HubBuilder.FOOTBALL_KEY); Fixtures.Team team = FixtureFeed.team(a);
         boolean listed = team != null && team.listed();
-        boolean calendar = false; try { calendar = !new Vault(a).read("household").optString("calendar").isEmpty(); } catch (Exception ignored) {}
+        boolean calendar = a.yes(HubBuilder.CALENDAR);
         a.text(team == null ? "Football fixtures: choose your team" : listed ? "Football fixtures: " + team.displayName : "Football fixtures: " + team.displayName + ", from your calendar", 19).setFocusable(false);
         a.chevron(a.button("Your team: " + (listed ? team.displayName : "choose from the UK teams"), () -> EditLock.ask(a, () -> a.expandTask(SettingsActivity.TEAM))));
         if (listed && FixtureFeed.noneFound(a)) a.text(noFixtures(team.displayName), 15).setFocusable(false);
@@ -332,7 +362,7 @@ final class SetupPages {
             else if (SportsDb.SOURCE.equals(via) && listed) a.text("API-Football didn't answer last time, so fixtures came from TheSportsDB.", 15);
             String refused = FixtureFeed.problem(a); if (refused != null) a.text(refused, 16);
             if (!kids) a.button("Remove the football key", () -> EditLock.ask(a, () -> new AlertDialog.Builder(a).setTitle("Remove the football key?").setMessage("The key and the fixtures kept on this TV are deleted. Fixtures carry on from TheSportsDB.")
-                .setPositiveButton("Remove", (d, w) -> { FixtureFeed.forgetKey(a); a.refresh(); }).setNegativeButton("Cancel", null).show()));
+                .setPositiveButton("Remove", (d, w) -> { FixtureFeed.forgetKey(a); HubBuilder.remember(a, HubBuilder.FOOTBALL_KEY, 0); a.refresh(); }).setNegativeButton("Cancel", null).show()));
         }
     }
     /** The calendar alternative: the name of the team as the household's fixtures calendar writes it. */

@@ -45,8 +45,12 @@ final class TmdbKey {
         } catch (IOException | org.json.JSONException | RuntimeException e) { return PhoneFlows.Verdict.OFFLINE; }
     }
 
-    static boolean saved(Context c) { try { return !new Vault(c).read(VAULT).optString("key").isEmpty(); } catch (Exception e) { return false; } }
+    /** Whether a key is saved: the encrypted store, so off the main thread; the answer is remembered (HubBuilder.POSTERS). */
+    static boolean saved(Context c) {
+        boolean yes; try { yes = !new Vault(c).read(VAULT).optString("key").isEmpty(); } catch (Exception e) { yes = false; }
+        HubBuilder.remember(c, HubBuilder.POSTERS, yes ? 1 : 0); return yes;
+    }
     /** Saves the key; the library's background job then looks up the posters of titles already found (LibraryCollector). */
-    static void save(Context c, String key) throws Exception { new Vault(c).save(VAULT, new JSONObject().put("key", key)); LibraryCollector.get(c).start(); }
-    static void forget(Context c) { new Vault(c).forget(VAULT); }
+    static void save(Context c, String key) throws Exception { new Vault(c).save(VAULT, new JSONObject().put("key", key)); HubBuilder.remember(c, HubBuilder.POSTERS, 1); LibraryCollector.get(c).start(); }
+    static void forget(Context c) { new Vault(c).forget(VAULT); HubBuilder.remember(c, HubBuilder.POSTERS, 0); }
 }

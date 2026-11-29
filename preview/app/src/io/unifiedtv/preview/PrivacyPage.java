@@ -31,7 +31,8 @@ final class PrivacyPage {
         item("Photo copies for the Wallpaper: "+PrivacyData.size(photos),photos>0&&!kids,()->confirm("Delete photo copies?","Copies of your photos kept for when the NAS is off are deleted. Your photos on the NAS are not touched.",()->PrivacyData.clearPhotos(a),"Photo copies deleted."));
         a.text("Doorbell camera pictures are never saved. The live view is shown and then gone.",15);
         a.section("Connected services");
-        a.text("Home Assistant: "+(SetupPages.haSaved(a)?"connected":"not set up")+" · Film posters: "+(TmdbKey.saved(a)?"key saved":"not set up")+" · Football: "+(FixtureFeed.listed(a)?"TheSportsDB, no account":FixtureFeed.team(a)!=null?"your calendar":"no team")+(FixtureFeed.apiConfigured(a)?", API-Football key saved":"")+" · Media server: "+(MediaSources.library(a).ready?"set up":"not set up")+" · NordVPN key: "+(OwnVpn.saved(a)?"saved":"not set up"),16);
+        // Remembered answers (HubBuilder): the encrypted store is checked again off the main thread, and the line redrawn.
+        a.text("Home Assistant: "+(a.yes(HubBuilder.HA)?"connected":"not set up")+" · Film posters: "+(a.yes(HubBuilder.POSTERS)?"key saved":"not set up")+" · Football: "+(FixtureFeed.listed(a)?"TheSportsDB, no account":FixtureFeed.team(a)!=null?"your calendar":"no team")+(a.yes(HubBuilder.FOOTBALL_KEY)?", API-Football key saved":"")+" · Media server: "+(a.yes(HubBuilder.MEDIA)?"set up":"not set up")+" · NordVPN key: "+(OwnVpn.saved(a)?"saved":"not set up"),16);
         a.text("Keys and sign-ins are encrypted on this TV and never shown, exported or backed up. Remove each one where it is set up.",15);
         if(!kids)a.chevron(a.button("Manage Home Assistant and football",()->a.show(SettingsActivity.SMART_HOME)));
         // OD-29: Unified TV's own VPN key can be forgotten here as well as on the VPN page.
@@ -80,7 +81,7 @@ final class PrivacyPage {
         SharedPreferences.Editor e=prefs().edit();for(String k:plan.keys)e.remove(k);e.remove(SettingsSchema.LIVE_PROTECTION).commit();
         if(forget){if(OwnVpn.saved(a))OwnVpn.forget(a);Vault v=new Vault(a);for(String[] c:SettingsReset.CONNECTIONS)v.forget(c[0]);
             try{a.stopService(new android.content.Intent(a,HouseholdService.class));}catch(RuntimeException ignored){}
-            LibraryIndex.clear(a);EventLog.record(a,EventLog.CONNECTION,"Connections and keys forgotten by a reset");}
+            LibraryIndex.clear(a);HubBuilder.forgetKnown(a);EventLog.record(a,EventLog.CONNECTION,"Connections and keys forgotten by a reset");}
         EventLog.record(a,EventLog.SETTINGS,"Unified TV settings reset");
         a.note(forget?"Settings reset and connections forgotten.":"Settings reset. Connections were kept.");a.restyle();
     }

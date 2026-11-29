@@ -98,7 +98,7 @@ final class HouseholdPage {
             if (only == null) continue;
             try { put(config, key, only.id, only.device); changed = true; } catch (Exception ignored) {}
         }
-        if (changed) try { new Vault(a).save("household", config); } catch (Exception e) { a.note("Couldn't save on this TV. Nothing was changed."); }
+        if (changed) try { new Vault(a).save("household", config); } catch (Exception e) { a.note(SetupPages.SAVE_FAILED); }
     }
 
     /**
@@ -180,7 +180,7 @@ final class HouseholdPage {
 
         a.section("Start over");
         a.button("Forget these choices", () -> new AlertDialog.Builder(a).setTitle("Forget these choices?").setMessage("The doorbell, camera, calendar and Xbox choices on this TV are forgotten. Home Assistant itself is not changed.")
-            .setPositiveButton("Forget", (d, w) -> { try { a.stopService(new Intent(a, HouseholdService.class)); } catch (RuntimeException ignored) {} new Vault(a).forget("household"); a.refresh(); }).setNegativeButton("Cancel", null).show());
+            .setPositiveButton("Forget", (d, w) -> { try { a.stopService(new Intent(a, HouseholdService.class)); } catch (RuntimeException ignored) {} new Vault(a).forget("household"); HubBuilder.remember(a, HubBuilder.CALENDAR, 0); a.refresh(); }).setNegativeButton("Cancel", null).show());
     }
     /** "On — found 2 alarms in Home Assistant"; -1 while Home Assistant hasn't answered. */
     static String alarmRow(boolean on, int count) {
@@ -298,7 +298,8 @@ final class HouseholdPage {
     private static boolean optional(String key) { return key.equals("motion") || key.equals("person"); }
     private void pick(String key, HaEntities.Candidate c) {
         try { JSONObject config = config(); put(config, key, c == null ? "" : c.id, c == null ? "" : c.device); new Vault(a).save("household", config); }
-        catch (Exception e) { a.note("Couldn't save on this TV. Nothing was changed."); return; }
+        catch (Exception e) { a.note(SetupPages.SAVE_FAILED); return; }
+        if (key.equals("calendar")) HubBuilder.remember(a, HubBuilder.CALENDAR, c == null || c.id.isEmpty() ? 0 : 1);   // Smart Home's row, at once
         if (c == null) a.note(label(key) + ": " + (optional(key) ? "off" : "none"));
         else if (key.equals("motion") && !c.label.endsWith(" — person")) a.note("Saved. Movement also comes from cars, pets and passers-by, so a small notice may appear for them too.");
         else a.note("Saved: " + c.label);
@@ -313,14 +314,15 @@ final class HouseholdPage {
             String v = field.getText().toString().trim();
             if (!HaEntities.valid(key, v)) { a.note("That name isn't one Home Assistant uses. Nothing was changed."); return; }
             try { JSONObject config = config(); put(config, key, v, v.isEmpty() ? "" : HaEntities.pretty(v.substring(v.indexOf('.') + 1))); new Vault(a).save("household", config); }
-            catch (Exception e) { a.note("Couldn't save on this TV. Nothing was changed."); return; }
+            catch (Exception e) { a.note(SetupPages.SAVE_FAILED); return; }
+            if (key.equals("calendar")) HubBuilder.remember(a, HubBuilder.CALENDAR, v.isEmpty() ? 0 : 1);
             a.note(v.isEmpty() ? label(key) + ": none" : "Saved."); back();
         }).show();
     }
     private void saveFlag(String key, boolean on) {
         try { JSONObject config = config(); config.put(key, on); new Vault(a).save("household", config);
             if (key.equals("alarms")) a.getSharedPreferences(HouseholdSettings.PREFS, 0).edit().putBoolean(AlarmWatch.SHOWN, on).apply();   // Home's notice reads this
-        } catch (Exception e) { a.note("Couldn't save on this TV. Nothing was changed."); }
+        } catch (Exception e) { a.note(SetupPages.SAVE_FAILED); }
     }
     /** The household record keeps the ID HouseholdService reads, its plain name for display, and which items were decided. */
     static void put(JSONObject config, String key, String id, String name) throws Exception {

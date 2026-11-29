@@ -18,11 +18,24 @@ import java.util.List;
 final class DevicePage {
     private final SettingsActivity a;
     DevicePage(SettingsActivity a){this.a=a;}
+    /** This visit's reading of the TV (null until the worker has read it); a new visit reads it again. */
+    private List<Capabilities.Capability> read;private boolean reading;
+    /** Called on every render: leaving What this TV can do forgets this visit's reading. */
+    void showing(String task){if(!SettingsActivity.CAPABILITIES.equals(task))read=null;}
 
     // --- SET-006 / SET-003
+    /**
+     * Read off the main thread (Capabilities.read looks in the encrypted store and asks the package manager): the intro at
+     * once, then the features as soon as they are read, with focus on the first one as before.
+     */
     void capabilities(){
-        List<Capabilities.Capability> all=Capabilities.read(a);
         a.text("Read from this TV just now: its Android version, what it allows apps and what is set up. Never guessed from the TV's brand.",15);
+        List<Capabilities.Capability> all=read;
+        if(all==null){
+            if(!reading){reading=true;android.content.Context app=a.getApplicationContext();
+                a.offMain(()->Capabilities.read(app),r->{reading=false;read=r;if(a.on(-1,SettingsActivity.CAPABILITIES))a.show(a.overlay().category());});}
+            return;
+        }
         for(Capabilities.State s:Capabilities.ORDER){
             List<Capabilities.Capability> here=Capabilities.in(all,s);if(here.isEmpty())continue;
             a.section(s.words);
@@ -75,5 +88,19 @@ final class DevicePage {
         }
         a.text("These directions are fixed. The TV keeps its own buttons: Unified TV never takes over Home, volume, power or input.",15);
         if(Capabilities.shown(a,Capabilities.REMOTE_CHECK))a.button("Check your remote's buttons",()->a.startActivity(new Intent(a,RemoteCheckActivity.class)));
+    }
+
+    // --- Spec 7.1, OD-30
+    /**
+     * AirPlay through AirPin LITE (Connections &amp; Devices). Setup happens in AirPin itself (its own start-at-boot setting);
+     * Unified TV only reports what it can confirm, in the same words as Home's AirPlay panel. Check again looks in place.
+     */
+    void airPlay(){
+        String pkg=AirPlayReceiver.installed(a);
+        if(pkg==null){a.text("AirPlay from iPhone: install AirPin LITE from the TV's app store to receive AirPlay.",16);return;}
+        a.text(AirPlayStart.checking()?AirPlayStart.CHECKING:AirPlayReceiver.ready?AirPlayStart.readyWords(AirPlayReceiver.advertisedAs):AirPlayStart.NOT_RUNNING,16);
+        a.button(AirPlayStart.CHECK_AGAIN,()->{if(AirPlayStart.check(a,()->{if(a.on(SettingsActivity.CONNECTIONS,null))a.refresh();}))a.refresh();});
+        a.button("Open AirPin LITE",()->{String error=Launch.open(a,pkg,"AirPin LITE");if(error!=null&&!error.isEmpty())a.note(error);});
+        a.text(AirPlayStart.HOW_TO,15);
     }
 }
