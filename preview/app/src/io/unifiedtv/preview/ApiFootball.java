@@ -3,7 +3,6 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.*;
 import java.net.*;
-import java.nio.charset.StandardCharsets;
 import java.time.*;
 import java.util.*;
 
@@ -152,7 +151,7 @@ final class ApiFootball {
     /** The first 4 KB of an error body, only to look for proxy or VPN wording; never kept or shown. */
     static String start(InputStream in){
         if(in==null)return "";
-        try(InputStream i=in){byte[] b=new byte[4096];int total=0,n;while(total<b.length&&(n=i.read(b,total,b.length-total))!=-1)total+=n;return new String(b,0,total,StandardCharsets.UTF_8);}catch(IOException e){return "";}
+        try(InputStream i=in){return Streams.head(i,4096);}catch(IOException e){return "";}
     }
     /** One GET with the household's key: replaced in tests with fake replies, so no test touches the network. */
     interface Http{JSONObject get(String key,String pathAndQuery)throws Exception;}
@@ -169,10 +168,7 @@ final class ApiFootball {
             int code=c.getResponseCode();
             if(code==429||code==401||code==403)throw new Refused(code==403&&proxyWords(start(c.getErrorStream()))?code+","+PROXY:String.valueOf(code));
             if(code<200||code>=300)throw new IOException("API-Football answered "+code);
-            try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
-                byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1){if(out.size()+n>LIMIT)throw new IOException("Response too large");out.write(b,0,n);}
-                return new JSONObject(new String(out.toByteArray(),StandardCharsets.UTF_8));
-            }
+            try(InputStream in=c.getInputStream()){return new JSONObject(Streams.text(in,LIMIT,"Response too large"));}
         }finally{c.disconnect();}
     }
 }

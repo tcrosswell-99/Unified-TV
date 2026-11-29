@@ -185,10 +185,6 @@ final class HaSignIn implements PhoneFlows.HaNet {
     }
     static String read(InputStream in) throws IOException {
         if (in == null) return "";
-        try (InputStream i = in; ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-            byte[] b = new byte[8192]; int n;
-            while ((n = i.read(b)) != -1) { if (out.size() + n > LIMIT) throw new IOException("Response too large"); out.write(b, 0, n); }
-            return out.toString("UTF-8");
-        }
+        try (InputStream i = in) { return Streams.text(i, LIMIT, "Response too large"); }
     }
 }

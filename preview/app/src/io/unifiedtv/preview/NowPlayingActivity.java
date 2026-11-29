@@ -22,9 +22,7 @@ import android.view.KeyEvent;
 import android.view.View;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.RejectedExecutionException;
+import org.json.JSONObject;
 
 /**
  * Music, Now Playing (spec 11, Music; OD-27; owner's mockup in docs/design/REFERENCES.md). Unified TV as the remote and
@@ -59,7 +57,7 @@ public final class NowPlayingActivity extends Screen {
     private Zone zone = Zone.TRANSPORT; private int extraIndex;
     private final List<Extra> extras = new ArrayList<>();
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final Lanes.Lane worker = Lanes.serial("now-playing");
     private MusicSession session;
     private NowPlaying now;
     private Bitmap art, backdrop;
@@ -125,7 +123,7 @@ public final class NowPlayingActivity extends Screen {
     @Override protected void onResume() { super.onResume(); start(); }
     /** Nothing keeps listening while the screen is hidden; playback carries on in Amazon Music (or on the Echo). */
     @Override protected void onStop() { release(); super.onStop(); }
-    @Override protected void onDestroy() { release(); worker.shutdownNow(); super.onDestroy(); }
+    @Override protected void onDestroy() { release(); worker.close(); super.onDestroy(); }
 
     private SharedPreferences prefs() { return getSharedPreferences(HouseholdSettings.PREFS, 0); }
 
@@ -153,18 +151,27 @@ public final class NowPlayingActivity extends Screen {
         if (!Echoes.EVERYWHERE.equals(target)) { attachEcho(target, name); return; }
         nothing("Looking for your Echo speakers…", true);
         final int gen = generation; Context app = getApplicationContext();
-        try {
-            worker.execute(() -> {
-                Echoes.Found f = Echoes.finder.find(app); Echoes.Echo e = f.problem == null ? Echoes.shown(f.echoes) : null;
-                handler.post(() -> {
-                    if (gen != generation) return;
-                    if (e == null) nothing(f.problem != null ? f.problem : Echoes.MISSING, true); else attachEcho(e.id, e.group ? "Everywhere" : e.name);
-                });
+        worker.execute(() -> {
+            Echoes.Found f = Echoes.finder.find(app); Echoes.Echo e = f.problem == null ? Echoes.shown(f.echoes) : null;
+            JSONObject ha = e == null ? null : Echoes.ha(app);
+            handler.post(() -> {
+                if (gen != generation) return;
+                if (e == null) nothing(f.problem != null ? f.problem : Echoes.MISSING, true); else attachEcho(e.id, e.group ? "Everywhere" : e.name, ha);
             });
-        } catch (RejectedExecutionException ignored) { /* closing */ }
+        });
     }
+    /**
+     * One Echo by its entity. The Home Assistant record is encrypted (Vault: keystore and storage), so it is read on the
+     * worker; meanwhile the screen already says what an unread Echo session would ("Checking Kitchen…").
+     */
     private void attachEcho(String entity, String name) {
-        try { attach(new EchoSession(this, Echoes.ha(this), entity, name)); } catch (IllegalArgumentException e) { nothing(Echoes.MISSING, true); return; }
+        if (entity == null || !entity.matches(Echoes.ENTITY)) { nothing(Echoes.MISSING, true); return; }
+        nothing("Checking " + (name == null || name.isEmpty() ? "Echo" : name) + "…", true);
+        final int gen = generation; Context app = getApplicationContext();
+        worker.execute(() -> { JSONObject ha = Echoes.ha(app); handler.post(() -> { if (gen == generation) attachEcho(entity, name, ha); }); });
+    }
+    private void attachEcho(String entity, String name, JSONObject ha) {
+        try { attach(new EchoSession(this, ha, entity, name)); } catch (IllegalArgumentException e) { nothing(Echoes.MISSING, true); return; }
         update();
     }
 
@@ -221,13 +228,11 @@ public final class NowPlayingActivity extends Screen {
         if (given == null && uri == null) return;
         int size = Math.max(64, Math.round(Stage.ART * getResources().getDisplayMetrics().widthPixels / (float) Stage.W));
         Context app = getApplicationContext();
-        try {
-            worker.execute(() -> {
-                Bitmap a; Bitmap blurred;
-                try { a = MusicArt.load(app, s, size, size); if (a == null) return; blurred = Backdrops.fromPoster(a); } catch (RuntimeException e) { return; }
-                handler.post(() -> { if (gen == generation) { art = a; backdrop = blurred; remember(); if (stage != null) stage.invalidate(); } });
-            });
-        } catch (RejectedExecutionException ignored) { /* closing */ }
+        worker.execute(() -> {
+            Bitmap a; Bitmap blurred;
+            try { a = MusicArt.load(app, s, size, size); if (a == null) return; blurred = Backdrops.fromPoster(a); } catch (RuntimeException e) { return; }
+            handler.post(() -> { if (gen == generation) { art = a; backdrop = blurred; remember(); if (stage != null) stage.invalidate(); } });
+        });
     }
 
     /**
@@ -241,7 +246,7 @@ public final class NowPlayingActivity extends Screen {
         if (key.equals(rememberedKey) && (rememberedWithArt || !withArt)) return;
         rememberedKey = key; rememberedWithArt = withArt;
         Context app = getApplicationContext();
-        try { worker.execute(() -> MusicHistory.remember(app, n, a)); } catch (RejectedExecutionException ignored) { /* closing */ }
+        worker.execute(() -> MusicHistory.remember(app, n, a));
     }
 
     /** The buttons under the controls: only what the player itself offers, then Play on and the app. */
@@ -655,8 +660,6 @@ public final class NowPlayingActivity extends Screen {
 
     // --- for tests
     MusicSession sessionForTest() { return session; }
-    String statusForTest() { return status; }
     List<String> extrasForTest() { List<String> out = new ArrayList<>(); for (Extra x : extras) out.add(x.label); return out; }
     boolean waitingForTest() { return waitQuery != null; }
-    Bitmap artForTest() { return art; }
 }

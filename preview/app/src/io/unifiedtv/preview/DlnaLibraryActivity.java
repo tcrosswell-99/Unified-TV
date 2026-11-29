@@ -12,7 +12,6 @@ import android.view.*;
 import android.view.inputmethod.EditorInfo;
 import android.widget.*;
 import java.util.*;
-import java.util.concurrent.*;
 
 /**
  * Your Films & TV: poster rows over the highlighted title's own background (AGENTS rule 4), built from the saved list of
@@ -48,7 +47,7 @@ public final class DlnaLibraryActivity extends Screen {
     private static final class Place{final Kind kind;final String title,rowId,showKey;String query="",focus="";int shown=GRID_CHUNK;
         Place(Kind kind,String title,String rowId,String showKey){this.kind=kind;this.title=title;this.rowId=rowId;this.showKey=showKey;}}
 
-    private final ExecutorService quick=Executors.newSingleThreadExecutor();
+    private final Lanes.Lane quick=Lanes.serial("films-tv");
     private final Handler handler=new Handler(Looper.getMainLooper());
     private LibraryFolders.Library lib;private LibraryCatalogue.Catalogue cat;private Posters posters;private String udn="";
     private float unit;private boolean light,calm,postersOn,postersKnown;private int generation;
@@ -80,7 +79,7 @@ public final class DlnaLibraryActivity extends Screen {
         // encrypted record) and the saved list are read on the worker; until then a skeleton row and Back are on screen,
         // so the remote always has somewhere to go.
         android.content.Context app=getApplicationContext();
-        try{quick.execute(()->{LibraryFolders.Library l=LibraryFolders.library(app);handler.post(()->opened(l,kids,in));});}catch(RuntimeException ignored){/* closing */}
+        quick.execute(()->{LibraryFolders.Library l=LibraryFolders.library(app);handler.post(()->opened(l,kids,in));});
     }
     /** The folders have been read (on the worker): the not-set-up page, or the rows from the saved list. */
     private void opened(LibraryFolders.Library l,boolean kids,Intent in){
@@ -121,7 +120,7 @@ public final class DlnaLibraryActivity extends Screen {
     }
     private void readKey(){
         Posters p=posters;if(p==null)return;
-        try{quick.execute(()->{boolean changed=p.refreshKey(),on=p.usable();handler.post(()->keyRead(changed,on));});}catch(RuntimeException ignored){/* closing */}
+        quick.execute(()->{boolean changed=p.refreshKey(),on=p.usable();handler.post(()->keyRead(changed,on));});
     }
     private void keyRead(boolean changed,boolean on){
         if(isFinishing()||isDestroyed())return;boolean first=!postersKnown;postersKnown=true;
@@ -143,7 +142,7 @@ public final class DlnaLibraryActivity extends Screen {
     /** The focused view straight from the window's views (as SettingsActivity reads it), so a refresh keeps the same tile. */
     @Override public View getCurrentFocus(){View decor=getWindow().peekDecorView();return decor==null?null:decor.findFocus();}
     /** Back (or Home) leaves this screen only: the list and posters go on being made by the background job. */
-    @Override protected void onDestroy(){generation++;if(collector!=null)collector.unlisten(collectorChanged);handler.removeCallbacksAndMessages(null);quick.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){generation++;if(collector!=null)collector.unlisten(collectorChanged);handler.removeCallbacksAndMessages(null);quick.close();super.onDestroy();}
     private void setup(){try{startActivity(new Intent(this,LibrarySetupActivity.class));overridePendingTransition(0,0);}catch(RuntimeException e){note("Unable to open Films & TV setup");}}
     private int px(float at1080){return Math.round(at1080*unit);}
     private TextView words(String s,float size,int colour,boolean bold,int lines){

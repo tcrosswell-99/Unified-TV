@@ -10,7 +10,6 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.ui.PlayerView;
 import org.json.JSONObject;
 import java.util.*;
-import java.util.concurrent.*;
 
 /**
  * Embedded direct play. No arbitrary external URLs, tokens in query strings or VLC UI.
@@ -25,7 +24,7 @@ public final class PlayerActivity extends Screen {
     /** Where to start: -1 until decided, then the server's place (account), this TV's place (NAS) or where it was before leaving. */
     private volatile long position=-1;private boolean playWhenReady=true;
     private PlaybackDiagnostics diagnostics;
-    private final ExecutorService worker=Executors.newSingleThreadExecutor();
+    private final Lanes.Lane worker=Lanes.serial("player");
     private final Handler handler=new Handler(Looper.getMainLooper());
     private final Runnable progress=new Runnable(){public void run(){report("/Sessions/Playing/Progress");handler.postDelayed(this,10000);}};
     private final Runnable stallCheck=()->{if(player!=null&&player.getPlaybackState()==Player.STATE_BUFFERING&&player.getPlayWhenReady())fail(PlaybackPolicy.Kind.STALLED,"STALLED");};
@@ -226,5 +225,5 @@ public final class PlayerActivity extends Screen {
     private boolean upNext;
     @Override protected void onStop(){if(upNext&&!isFinishing())finish();remember();generation++;release();super.onStop();}
     @Override protected void onSaveInstanceState(Bundle out){super.onSaveInstanceState(out);out.putLong("position",player!=null?player.getCurrentPosition():position);out.putBoolean("playWhenReady",playWhenReady);}
-    @Override protected void onDestroy(){release();handler.removeCallbacksAndMessages(null);worker.shutdown();super.onDestroy();}
+    @Override protected void onDestroy(){release();handler.removeCallbacksAndMessages(null);worker.closeWhenDone();super.onDestroy();}
 }

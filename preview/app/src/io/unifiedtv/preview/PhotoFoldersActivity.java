@@ -8,7 +8,7 @@ import android.widget.*;
 import org.json.*;
 import java.io.File;
 import java.util.*;
-import java.util.concurrent.*;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -35,7 +35,7 @@ public final class PhotoFoldersActivity extends GlassScreen {
     static volatile Finder finder=(c,report,search)->{List<DlnaClient.Device> ready=LocalDiscovery.fresh()?LocalDiscovery.nasFound:null;
         return !search&&ready!=null&&!ready.isEmpty()?ready:DlnaClient.discover(c,true,report);};
 
-    private final ExecutorService worker=Executors.newSingleThreadExecutor();
+    private final Lanes.Lane worker=Lanes.serial("photo-folders");
     private final Handler handler=new Handler(Looper.getMainLooper());
     private JSONObject record=new JSONObject();private int generation;private Future<?> task;
     private DlnaScope.Trail trail=new DlnaScope.Trail();
@@ -189,7 +189,7 @@ public final class PhotoFoldersActivity extends GlassScreen {
     private boolean save(){
         try{new Vault(this).save("photos",record);}catch(Exception e){note("Unable to save the folders securely");return false;}
         saved=copy(record);
-        WallpaperActivity.forgetPhotos();PhotoCache cache=new PhotoCache(new File(getNoBackupFilesDir(),"photos"),PhotoCache.LIMIT);new Thread(cache::clear,"photo-cache").start();
+        WallpaperActivity.forgetPhotos();PhotoCache cache=new PhotoCache(new File(getNoBackupFilesDir(),"photos"),PhotoCache.LIMIT);Lanes.io().execute(cache::clear);
         return true;
     }
     /** Back: up a folder (ticks kept); from the top of the list, save what is ticked, say so, and go back. */
@@ -215,5 +215,5 @@ public final class PhotoFoldersActivity extends GlassScreen {
     }
     private static JSONArray roots(JSONObject r){JSONArray a=r.optJSONArray("roots");return a==null?new JSONArray():a;}
     private static JSONObject copy(JSONObject o){try{return new JSONObject(o.toString());}catch(JSONException e){return new JSONObject();}}
-    @Override protected void onDestroy(){generation++;handler.removeCallbacksAndMessages(null);worker.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){generation++;handler.removeCallbacksAndMessages(null);worker.close();super.onDestroy();}
 }

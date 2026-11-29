@@ -165,11 +165,10 @@ final class Launch {
         boolean kids=Profiles.kids(a);Context app=a.getApplicationContext();
         Boolean known=HomeShelf.known(a.getSharedPreferences(HouseholdSettings.PREFS,0));   // Home's last answer, when it has one
         if(known!=null){library(a,known?new Intent(a,LibraryActivity.class):kids?new Intent(a,DlnaLibraryActivity.class):new Intent(a,DlnaLibraryActivity.class).putExtra("setup",true));return;}
-        Thread t=new Thread(()->{boolean set=HomeShelf.configured(app);
+        Lanes.io().execute(()->{boolean set=HomeShelf.configured(app);
             a.runOnUiThread(()->{if(a.isFinishing()||a.isDestroyed())return;
                 library(a,set?new Intent(a,LibraryActivity.class):kids?new Intent(a,DlnaLibraryActivity.class):new Intent(a,DlnaLibraryActivity.class).putExtra("setup",true));});
-        },"library-open");
-        t.setDaemon(true);t.start();
+        });
     }
     private static void library(Activity a,Intent next){
         try{a.startActivity(next);a.overridePendingTransition(android.R.anim.fade_in,android.R.anim.fade_out);}

@@ -3,7 +3,6 @@ package io.unifiedtv.preview;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigInteger;
@@ -80,11 +79,7 @@ final class NordLynx {
     static final int LIMIT = 4 * 1024 * 1024;
     static String read(InputStream in) throws IOException {
         if (in == null) return "";
-        try (InputStream i = in; ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-            byte[] b = new byte[8192]; int n;
-            while ((n = i.read(b)) != -1) { if (out.size() + n > LIMIT) throw new IOException("Answer too large"); out.write(b, 0, n); }
-            return out.toString("UTF-8");
-        }
+        try (InputStream i = in) { return Streams.text(i, LIMIT, "Answer too large"); }
     }
 
     // ---------------------------------------------------------------- the key, from the access token

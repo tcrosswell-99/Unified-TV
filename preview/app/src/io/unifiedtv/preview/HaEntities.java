@@ -35,7 +35,6 @@ final class HaEntities {
      * that never rings on the TV, so event doorbells are only named, not chosen. Turn on once AlertPolicy supports them.
      */
     static final boolean EVENT_DOORBELLS = true;
-    static final String[] ROLES={"door","person","motion","camera","calendar","xbox","tvplus","art","ringEnter","ringExit"};
     static final String[][] ROOMS={{"tcl","TCL"},{"sony","Sony BRAVIA"},{"frame","Samsung The Frame"}};
     /** The rooms this Android app can be in: the Frame runs the separate Tizen app, so it is never offered here. */
     static final String[][] ANDROID_ROOMS={ROOMS[0],ROOMS[1]};

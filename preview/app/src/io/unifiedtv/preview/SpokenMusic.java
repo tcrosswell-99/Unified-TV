@@ -29,7 +29,7 @@ final class SpokenMusic {
         if (!m.maybeEcho()) { at(a, m.query, pick(focus, m.focus), m.place.isEmpty() ? null : m.place, null, null, r); return; }
         r.say("One moment…");
         Context app = a.getApplicationContext();
-        Thread t = new Thread(() -> {
+        Lanes.io().execute(() -> {
             Echoes.Found f = Echoes.finder.find(app);
             Echoes.Echo e = f.problem == null ? Echoes.named(f.echoes, m.place) : null;
             a.runOnUiThread(() -> {
@@ -37,8 +37,7 @@ final class SpokenMusic {
                 if (e == null) at(a, m.whole, pick(focus, m.wholeFocus), null, null, null, r);
                 else at(a, m.query, pick(focus, m.focus), e.id, e.name, f, r);
             });
-        }, "spoken-echo-name");
-        t.setDaemon(true); t.start();
+        });
     }
     private static AmazonMusic.Focus pick(AmazonMusic.Focus chosen, AmazonMusic.Focus said) { return chosen == null || chosen == AmazonMusic.Focus.ANY ? said : chosen; }
 
@@ -55,7 +54,7 @@ final class SpokenMusic {
         String shown = name != null ? name : place == null ? Echoes.targetName(prefs) : Echoes.EVERYWHERE.equals(target) ? "Everywhere" : target;
         r.say("Asking " + shown + " for “" + query + "”…");
         Context app = a.getApplicationContext();
-        Thread t = new Thread(() -> {
+        Lanes.io().execute(() -> {
             String no = Echoes.play(app, Echoes.ha(app), target, query, found);
             a.runOnUiThread(() -> {
                 if (a.isFinishing()) return;
@@ -63,7 +62,6 @@ final class SpokenMusic {
                 a.startActivity(NowPlayingActivity.waiting(a, query, focus, AmazonMusic.Route.ECHO, "", place == null ? null : target, shown));
                 r.done();
             });
-        }, "spoken-echo");
-        t.setDaemon(true); t.start();
+        });
     }
 }

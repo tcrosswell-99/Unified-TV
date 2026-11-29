@@ -11,7 +11,6 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.*;
-import java.util.concurrent.*;
 
 /**
  * Unified TV Wallpaper (spec 33; OD-03, OD-04): full-screen bundled artwork with a clock, no dock or status chrome. Not
@@ -31,7 +30,7 @@ public final class WallpaperActivity extends Activity {
     private static final long RETRY_MS = 5 * 60_000L, KNOWN_MS = 30 * 60_000L;
     private final Handler timer = new Handler(Looper.getMainLooper());
     // Bundled artwork and kept copies (local, quick); pictures from the NAS; walking the chosen folders.
-    private final ExecutorService loader = Executors.newSingleThreadExecutor(), fetcher = Executors.newSingleThreadExecutor(), finder = Executors.newSingleThreadExecutor();
+    private final Lanes.Lane loader = Lanes.serial("wallpaper-loader"), fetcher = Lanes.serial("wallpaper-fetcher"), finder = Lanes.serial("wallpaper-finder");
     private final List<JSONObject> pictures = new ArrayList<>();
     private Scene scene; private SharedPreferences prefs; private int next, slides, ticket, photoNext, failures; private boolean active, looking;
     private long lookedAt; private String showing = WallpaperPolicy.ARTWORK; private PhotoCache cache;
@@ -72,9 +71,7 @@ public final class WallpaperActivity extends Activity {
     static List<JSONObject> catalogue(Context c) {
         List<JSONObject> out = new ArrayList<>();
         try (InputStream in = c.getAssets().open("wallpaper/catalogue.json")) {
-            java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream(); byte[] buf = new byte[4096]; int n;
-            while ((n = in.read(buf)) != -1) { if (bytes.size() + n > 65536) throw new java.io.IOException("Catalogue too large"); bytes.write(buf, 0, n); }
-            JSONArray all = new JSONArray(bytes.toString("UTF-8"));
+            JSONArray all = new JSONArray(Streams.text(in, 65536, "Catalogue too large"));
             for (int i = 0; i < all.length(); i++) { JSONObject p = all.optJSONObject(i); if (p != null && !p.optString("file").isEmpty()) out.add(p); }
         } catch (Exception ignored) { }
         return out;
@@ -89,7 +86,7 @@ public final class WallpaperActivity extends Activity {
     /** Out of sight (another app, the TV's own screensaver, standby): the Wallpaper ends and gives its memory back. */
     @Override protected void onStop() { super.onStop(); if (scene != null) scene.clear(); if (!isFinishing()) finish(); }
     @Override public void onTrimMemory(int level) { super.onTrimMemory(level); if (scene != null && level >= TRIM_MEMORY_RUNNING_LOW) scene.trim(); }
-    @Override protected void onDestroy() { timer.removeCallbacksAndMessages(null); loader.shutdownNow(); fetcher.shutdownNow(); finder.shutdownNow(); super.onDestroy(); }
+    @Override protected void onDestroy() { timer.removeCallbacksAndMessages(null); loader.close(); fetcher.close(); finder.close(); super.onDestroy(); }
 
     /** Any key closes the Wallpaper and reveals Home; the press is used for that alone (spec 33.5, WP-07). */
     @Override public boolean dispatchKeyEvent(KeyEvent e) {

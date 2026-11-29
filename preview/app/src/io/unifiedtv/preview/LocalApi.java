@@ -30,11 +30,7 @@ final class LocalApi {
         try {
             int code = c.getResponseCode();
             if (code < 200 || code >= 300) throw new ApiError(code);
-            try (InputStream in = c.getInputStream(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-                byte[] b = new byte[8192]; int n;
-                while ((n=in.read(b))!=-1) { if (out.size()+n > LIMIT) throw new IOException("Response too large"); out.write(b,0,n); }
-                return out.toByteArray();
-            }
+            try (InputStream in = c.getInputStream()) { return Streams.read(in, LIMIT, "Response too large"); }
         } finally { c.disconnect(); }
     }
     static JSONObject get(JSONObject c, String p) throws Exception { return new JSONObject(new String(bytes(c,p), StandardCharsets.UTF_8)); }
@@ -52,9 +48,7 @@ final class LocalApi {
             c.setDoOutput(true);c.setRequestProperty("Content-Type","application/json");
             try(OutputStream out=c.getOutputStream()){out.write(body.toString().getBytes(StandardCharsets.UTF_8));}
             int code=c.getResponseCode();if(code<200||code>=300)throw new ApiError(code);
-            try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
-                byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1){if(out.size()+n>LIMIT)throw new IOException();out.write(b,0,n);}return new JSONObject(out.toString("UTF-8"));
-            }
+            try(InputStream in=c.getInputStream()){return new JSONObject(new String(Streams.read(in,LIMIT,IOException::new),StandardCharsets.UTF_8));}
         }finally{c.disconnect();}
     }
     /** A POST whose answer is plain text (Home Assistant's template API), read within the same limit. */
@@ -64,10 +58,7 @@ final class LocalApi {
             c.setDoOutput(true); c.setRequestProperty("Content-Type", "application/json");
             try (OutputStream out = c.getOutputStream()) { out.write(body.toString().getBytes(StandardCharsets.UTF_8)); }
             int code = c.getResponseCode(); if (code < 200 || code >= 300) throw new ApiError(code);
-            try (InputStream in = c.getInputStream(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-                byte[] b = new byte[8192]; int n; while ((n = in.read(b)) != -1) { if (out.size() + n > LIMIT) throw new IOException("Response too large"); out.write(b, 0, n); }
-                return out.toString("UTF-8");
-            }
+            try (InputStream in = c.getInputStream()) { return Streams.text(in, LIMIT, "Response too large"); }
         } finally { c.disconnect(); }
     }
     static String clientHeader(String device, String token) {

@@ -160,7 +160,7 @@ final class Tmdb {
         try{int code=c.getResponseCode();long wait=0;String ra=c.getHeaderField("Retry-After");if(ra!=null)try{wait=Long.parseLong(ra.trim())*1000;}catch(NumberFormatException ignored){}
             if(code!=200)return new Response(code,null,wait);
             long length=c.getContentLengthLong();if(length>limit)throw new IOException("too large");
-            try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[] b=new byte[16384];int n;while((n=in.read(b))!=-1){if(out.size()+n>limit)throw new IOException("too large");out.write(b,0,n);}return new Response(200,out.toByteArray(),0);}
+            try(InputStream in=c.getInputStream()){return new Response(200,Streams.read(in,limit,"too large"),0);}
         }finally{c.disconnect();}
     }
 }

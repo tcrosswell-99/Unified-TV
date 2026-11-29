@@ -3,7 +3,6 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.*;
 import java.net.*;
-import java.nio.charset.StandardCharsets;
 import java.time.*;
 import java.util.*;
 
@@ -437,9 +436,8 @@ final class SportsDb {
         try{
             int code=c.getResponseCode();
             if(code<200||code>=300)throw new Answered(code);
-            try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
-                byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1){if(out.size()+n>LIMIT)throw new IOException("Response too large");out.write(b,0,n);}
-                String body=new String(out.toByteArray(),StandardCharsets.UTF_8).trim();
+            try(InputStream in=c.getInputStream()){
+                String body=Streams.text(in,LIMIT,"Response too large").trim();
                 // An empty body or "null" is how some replies say "nothing"; so is a plain-text message (an error
                 // string for a request it doesn't support): treated as no rows.
                 return body.isEmpty()||body.equals("null")||!body.startsWith("{")?new JSONObject():new JSONObject(body);
