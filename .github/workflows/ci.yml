@@ -77,6 +77,32 @@ jobs:
             preview/out/manifest.txt
           retention-days: 14
           if-no-files-found: error
+      # The launcher review build (io.unifiedtv.launcher.devicecheck) installs beside the preview and the real launcher
+      # and can be removed without touching either. Test-signed: never the durable key, never a release.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: UnifiedTV-Launcher-review
+          path: |
+            preview/out/UnifiedTV-Launcher-review.apk
+            preview/out/SHA256SUMS.txt
+            preview/out/manifest-launcher-review.txt
+          retention-days: 14
+          if-no-files-found: error
+      # The household launcher (io.unifiedtv.launcher) for signing on the owner's own PC with the durable key
+      # (preview/tools/sign_launcher.py, docs/SIGNING.md). Test-signed here, by this run's throwaway key: no key or password
+      # is ever on GitHub (OD-08). Its README says it must be re-signed before it is installed.
+      - name: Launcher to sign on the owner's PC
+        run: cp preview/tools/README-to-sign.txt preview/out/README-to-sign.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: UnifiedTV-Launcher-to-sign
+          path: |
+            preview/out/UnifiedTV-Launcher.apk
+            preview/out/README-to-sign.txt
+            preview/out/SHA256SUMS.txt
+            preview/out/manifest-launcher.txt
+          retention-days: 14
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
         with:
