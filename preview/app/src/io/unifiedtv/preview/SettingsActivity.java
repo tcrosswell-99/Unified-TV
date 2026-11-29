@@ -86,6 +86,8 @@ public final class SettingsActivity extends Screen {
         if(state==null)slideIn();
         // The notification's "Stop alerts" lands here, so stopping always asks for the adult PIN (owner exception to SET-053).
         if(state==null&&getIntent().getBooleanExtra("stopAlerts",false))stopAlerts();
+        // The "Unified TV ... is ready" notification lands here: its install row, behind the adult PIN (UpdatePage).
+        if(state==null&&getIntent().getBooleanExtra(UpdatePage.INSTALL,false))UpdatePage.asked(this);
         // Another screen asked for a setup task (Build My TV, an older setup entry): adults only, behind the PIN.
         String asked=getIntent().getStringExtra("task");
         if(state==null&&asked!=null&&SetupPages.owns(asked))EditLock.ask(this,()->expandTask(asked));
@@ -432,6 +434,7 @@ public final class SettingsActivity extends Screen {
         text("Package: "+getPackageName(),15);
         text("Android "+Build.VERSION.RELEASE+" (API "+Build.VERSION.SDK_INT+") on "+Build.MANUFACTURER+" "+Build.MODEL+" · build "+Build.DISPLAY,15);
         text("Updates install over this app only when signed with the same key. The preview and the launcher are separate apps; one never upgrades the other.",15);
+        if(Updates.offered(getPackageName()))new UpdatePage(this).build();   // Check for updates: the household launcher only
         // SET-006 / module 13 §C 10 "Compatibility": what this TV can do, read from it now.
         section("This TV");
         taskRow("What this TV can do",CAPABILITIES,false,null);
