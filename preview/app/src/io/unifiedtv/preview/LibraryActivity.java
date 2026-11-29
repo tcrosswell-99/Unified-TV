@@ -22,11 +22,25 @@ public final class LibraryActivity extends Screen {
     private final ArrayDeque<String> history=new ArrayDeque<>();
     private String currentRequest="";
     private void navigate(String path){history.push(currentRequest);shelf=false;load(path);}
+    /**
+     * The media account is an encrypted record: read on the worker, never on the main thread (2 GB TVs: a Keystore read
+     * there stutters). Until it is read, the page says it is opening and Back works; then it goes on to the folders
+     * library (DlnaLibraryActivity) or loads the account's titles.
+     */
     @Override public void onCreate(Bundle b){super.onCreate(b);shelf=getIntent().getBooleanExtra("shelf",false);
-        try {if("dlna".equals(getSharedPreferences("unified-tv-preview",0).getString("librarySource",""))||!new Vault(this).read(Vault.mediaKey(this)).optBoolean("enabled")){
-            // Folder shortcuts (folder, name, fromShelf, root) pass through; DlnaLibraryActivity accepts them only for saved collections.
-            Intent dlna=new Intent(this,DlnaLibraryActivity.class);for(String key:new String[]{"folder","name","root","search"})if(getIntent().hasExtra(key))dlna.putExtra(key,getIntent().getStringExtra(key));
-            if(getIntent().getBooleanExtra("fromShelf",false))dlna.putExtra("fromShelf",true);startActivity(dlna);finish();return;}}catch(Exception e){page("Your Films & TV");text("Unlock your saved library in Settings.",20);button("Back",this::finish);return;}load("");}
+        boolean folders="dlna".equals(getSharedPreferences("unified-tv-preview",0).getString("librarySource",""));
+        if(folders){toFolders();return;}
+        page("Your Films & TV");text("Opening your library…",20);button("Back",this::finish);
+        android.content.Context app=getApplicationContext();String key=Vault.mediaKey(this);
+        worker.execute(()->{JSONObject read;try{read=new Vault(app).read(key);}catch(Exception e){read=null;}JSONObject got=read;
+            runOnUiThread(()->{if(isFinishing()||isDestroyed())return;
+                if(got==null){page("Your Films & TV");text("Unlock your saved library in Settings.",20);button("Back",this::finish);return;}
+                if(!got.optBoolean("enabled")){toFolders();return;}
+                config=got;load("");});});}
+    /** Folder shortcuts (folder, name, fromShelf, root) pass through; DlnaLibraryActivity accepts them only for saved collections. */
+    private void toFolders(){
+        Intent dlna=new Intent(this,DlnaLibraryActivity.class);for(String key:new String[]{"folder","name","root","search"})if(getIntent().hasExtra(key))dlna.putExtra(key,getIntent().getStringExtra(key));
+        if(getIntent().getBooleanExtra("fromShelf",false))dlna.putExtra("fromShelf",true);startActivity(dlna);finish();}
     private String rootQuery(String type,String search){
         return "/Users/"+LocalApi.segment(config.optString("user"))+"/Items?Recursive=true&IncludeItemTypes="+type+
             "&Fields=Overview,UserData&EnableImageTypes=Primary,Backdrop&Limit="+(shelf?"12":"24")+
@@ -41,7 +55,8 @@ public final class LibraryActivity extends Screen {
         hero=new ImageView(this);hero.setScaleType(ImageView.ScaleType.CENTER_CROP);scene.addView(hero,new android.widget.FrameLayout.LayoutParams(-1,-1));
         content.setBackgroundColor(0xb5101827);scene.addView(content);setContentView(scene);
         text(shelf?"Recently added · choose a title or View All":"Films, series and episodes from your own library",20);
-        try {config=new Vault(this).read(Vault.mediaKey(this));}catch(Exception e){unavailable("Unlock your media connection again in Settings.");return;}
+        // The account record was read on the worker when this screen opened (onCreate); a page change uses the same one.
+        if(config==null){unavailable("Unlock your media connection again in Settings.");return;}
         if(!config.optBoolean("enabled")){unavailable("Connect your library in Settings > Library & Media.");return;}
         if(request.isEmpty()){
             button(shelf?"View All":"Films",()->navigate(rootQuery("Movie","")));

@@ -103,9 +103,9 @@ public class FilmPostersTest {
         LibraryFolders.save(app,FakeServer.source(),Collections.singletonList(new LibraryFolders.Folder("f","Films",null,false)));
         try(var c=Robolectric.buildActivity(DlnaLibraryActivity.class).setup()){DlnaLibraryActivity a=c.get();
             LibraryJourneyTest.until("rows",()->a.catalogue()!=null&&!LibraryJourneyTest.all(a.getWindow().getDecorView(),PosterView.class).isEmpty());
-            LibraryJourneyTest.until("the key is read off the main thread",a::keyHintShown);assertTrue(LibraryJourneyTest.says(a,Posters.ROW_HINT));
+            LibraryJourneyTest.until("the key is read off the main thread",a::keyHintShown);assertTrue(LibraryJourneyTest.says(a,DlnaLibraryActivity.COVERS_HINT));
             // OK on the line opens Settings' Film posters step (phone setup).
-            Button add=LibraryJourneyTest.button(a,Posters.ROW_HINT);assertNotNull(add);assertTrue(add.isFocusable());add.performClick();
+            Button add=LibraryJourneyTest.button(a,DlnaLibraryActivity.COVERS_HINT);assertNotNull(add);assertTrue(add.isFocusable());add.performClick();
             android.content.Intent next=Shadows.shadowOf(a).getNextStartedActivity();assertEquals(SettingsActivity.class.getName(),next.getComponent().getClassName());assertEquals(SettingsActivity.PHONE_TMDB,next.getStringExtra("task"));
             assertEquals("Heat",a.catalogue().titles.get(0).name);
             // The key is added on the phone while the library is away; coming back hides the hint and asks TMDB.

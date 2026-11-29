@@ -139,17 +139,37 @@ final class Posters {
     /** The tile's poster, delivered on the main thread (null when there is none). Urgent ones go first. */
     void poster(LibraryCatalogue.Card card,String udn,boolean urgent,Callback cb){
         String k="p:"+card.lookupKey();Bitmap b=memory.get(k);if(b!=null){if(cb!=null)cb.done(b);return;}
-        if(!wait(k,cb))return;
+        if(!wait(k,cb)){if(urgent)promote(k);return;}
         LookupJob job=new LookupJob(card,udn);
-        submit(lookups,lookupQueue,urgent,()->{
+        QueuedPoster q=new QueuedPoster(urgent);
+        q.body=()->{
+            queuedPosters.remove(k,q);
             Tmdb.Match m=match(job);String path=m!=null?m.poster:"";boolean none=noPicture(job.udn,job.lookupKey);
-            submit(pictures,pictureQueue,urgent,()->{
+            submit(pictures,pictureQueue,q.urgent,()->{
                 Bitmap out=null;
                 if(!path.isEmpty())out=tmdbImage(path,"w342",posterW,posterH);
                 if(out==null&&!none&&!job.serverArt.isEmpty())out=serverImage(job.serverArt,posterW,posterH);
                 if(out!=null)memory.put(k,out);deliver(k,out);
             });
-        });
+        };
+        queuedPosters.put(k,q);
+        if(!submit(lookups,lookupQueue,urgent,q))queuedPosters.remove(k,q);
+    }
+    /**
+     * A tile's lookup still waiting in the queue (owner, November 2026: "zero cover art" while moving along a big library).
+     * Every tile of a row is asked for when the row is drawn, at the back of the queue; the tile that then gains focus is
+     * moved to the front, with its picture, instead of waiting behind every tile drawn before it.
+     */
+    private static final class QueuedPoster implements Runnable{
+        volatile boolean urgent;Runnable body;
+        QueuedPoster(boolean urgent){this.urgent=urgent;}
+        @Override public void run(){body.run();}
+    }
+    private final ConcurrentHashMap<String,QueuedPoster> queuedPosters=new ConcurrentHashMap<>();
+    /** The tile in focus (or beside it) was already asked for: its lookup, not started yet, goes to the front. */
+    private void promote(String k){
+        QueuedPoster q=queuedPosters.get(k);if(q==null)return;
+        q.urgent=true;if(lookupQueue.remove(q))submit(lookups,lookupQueue,true,q);
     }
     /**
      * The tile's background: its TMDB backdrop, or its poster softened. Light mode (Lightweight rendering, a low-memory TV)

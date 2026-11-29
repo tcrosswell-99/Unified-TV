@@ -106,7 +106,7 @@ public class FilmsRowTest {
         slowAfterMovie();
         var c=Robolectric.buildActivity(DlnaLibraryActivity.class).setup();DlnaLibraryActivity a=c.get();
         LibraryJourneyTest.until("titles found so far, not the counting page",()->a.catalogue()!=null&&a.catalogue().titles.size()==2);
-        assertFalse(LibraryJourneyTest.says(a,"Finding your films and TV…"));
+        assertFalse("not the first-look tiles",a.finding());
         LibraryJourneyTest.until("one progress line with the background words",()->LibraryJourneyTest.says(a,"Finding your films… 2 so far. "+LibraryCollector.BACKGROUND));
         a.onBackPressed();c.pause().stop().destroy();
         assertEquals("still collecting after Back",LibraryCollector.Phase.SCANNING,status().phase);
@@ -117,7 +117,7 @@ public class FilmsRowTest {
     @Test public void theCountingPageOnlyWhileNothingIsFoundAndItSaysBackIsFine()throws Exception{
         server.gate=new CountDownLatch(1);
         try(var c=Robolectric.buildActivity(DlnaLibraryActivity.class).setup()){DlnaLibraryActivity a=c.get();
-            LibraryJourneyTest.until("the counting page",()->LibraryJourneyTest.says(a,"Finding your films and TV…"));
+            LibraryJourneyTest.until("the first-look tiles, never a bare counting page",()->a.finding()&&LibraryJourneyTest.says(a,"Finding your films…"));
             assertTrue(LibraryJourneyTest.says(a,"Your titles appear here as they are found. "+LibraryCollector.BACKGROUND));
             server.gate.countDown();
             LibraryJourneyTest.until("rows",()->a.catalogue()!=null&&a.catalogue().titles.size()==3);

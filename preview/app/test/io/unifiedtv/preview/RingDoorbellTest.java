@@ -146,6 +146,8 @@ public class RingDoorbellTest {
         for(int n=0;n<200&&shows(root(c.get()),"Checking Home Assistant");n++){Thread.sleep(10);idle();}
         assertFalse("Home Assistant read",shows(root(c.get()),"Checking Home Assistant"));return c;
     }
+    /** A choice is saved on the household record's own worker (never on the main thread): back on the page once saved. */
+    private static void saved(SettingsActivity a)throws Exception{for(int n=0;n<500&&household(a).picking()!=null;n++){Thread.sleep(10);idle();}idle();}
     private static HouseholdPage household(SettingsActivity a)throws Exception{
         java.lang.reflect.Field f=SettingsActivity.class.getDeclaredField("setup");f.setAccessible(true);return ((SetupPages)f.get(a)).household;
     }
@@ -195,8 +197,8 @@ public class RingDoorbellTest {
             int power=rows.indexOf("Xbox power"),on=rows.indexOf("Xbox on"),scene=rows.indexOf("Xbox gaming");
             assertTrue(rows.toString(),power>=0&&on>=0&&scene>=0);assertFalse("the rest waits for Show everything",rows.contains("Good morning"));
             assertTrue(rows.indexOf("Show everything")>power);
-            button(root(a),"Xbox on").performClick();idle();
-            assertNull(household(a).picking());assertNotNull(button(root(a),"Turn on the Xbox from this TV: Xbox on"+HouseholdPage.TICK));
+            button(root(a),"Xbox on").performClick();
+            saved(a);assertNull(household(a).picking());assertNotNull(button(root(a),"Turn on the Xbox from this TV: Xbox on"+HouseholdPage.TICK));
         }
     }
 
@@ -300,8 +302,8 @@ public class RingDoorbellTest {
             assertNull("motion is its own opt-in, off",button(root(a),"Test the motion notice"));
             button(root(a),"Test the person notice").performClick();idle();person=started();
             button(root(a),"Motion at the door (optional): Off").performClick();idle();
-            button(root(a),"Front Door — motion").performClick();idle();
-            assertNotNull(button(root(a),"Motion at the door (optional): Front Door"+HouseholdPage.TICK));
+            button(root(a),"Front Door — motion").performClick();
+            saved(a);assertNotNull(button(root(a),"Motion at the door (optional): Front Door"+HouseholdPage.TICK));
             button(root(a),"Test the motion notice").performClick();idle();motion=started();
         }
         assertEquals("motion",motion.getStringExtra("state"));assertEquals("person",person.getStringExtra("state"));

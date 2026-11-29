@@ -22,39 +22,107 @@ final class LibraryPage {
     void close(){worker.close();LibraryCollector.get(a).unlisten(jobChanged);}
     private SharedPreferences prefs(){return a.getSharedPreferences(HouseholdSettings.PREFS,0);}
 
-    /** SET-031: only once a media server is set up (otherwise Library offers "Set up" and nothing else). */
+    // --- What the media server's rows say, read off the main thread (2 GB TVs: the folders are an encrypted record)
+    /** Remembered as plain numbers (HubBuilder.known), never a name, an address or a key: the folder count, and whether a
+     *  media server account is set up too. */
+    static final String FOLDERS="libraryFolders",ACCOUNT="mediaAccount";
+    /** What the rows are drawn from: the server's own name (kept in memory only), how many folders, an account too. */
+    static final class Summary {
+        final boolean ready;final String server;final int folders;final boolean account;
+        Summary(boolean ready,String server,int folders,boolean account){this.ready=ready;this.server=server==null?"":server;this.folders=folders;this.account=account;}
+        @Override public boolean equals(Object o){if(!(o instanceof Summary))return false;Summary s=(Summary)o;return s.ready==ready&&s.server.equals(server)&&s.folders==folders&&s.account==account;}
+        @Override public int hashCode(){return java.util.Objects.hash(ready,server,folders,account);}
+    }
+    /** The last summary read in this process (memory only): the next visit draws at once from it, then checks again. */
+    private static volatile Summary last;
+    private Summary drawn;private boolean reading;
+    /** The last answer there is, for drawing at once (main thread: a preference read at most). */
+    private Summary known(){
+        Summary s=last;if(s!=null)return s;
+        Integer f=HubBuilder.known(prefs(),FOLDERS),acc=HubBuilder.known(prefs(),ACCOUNT);
+        return new Summary(f==null||f>0,"",f==null?-1:f,acc!=null&&acc>0);
+    }
+    /** Off the main thread: the folders and the account record read, and the plain answers remembered. */
+    static Summary read(android.content.Context c){
+        LibraryFolders.Library lib=MediaSources.library(c);boolean account=MediaSources.accountToo(c);
+        Summary s=new Summary(lib.ready,lib.ready?lib.name():"",lib.ready?lib.folders.size():0,account);
+        HubBuilder.remember(c,FOLDERS,s.folders);HubBuilder.remember(c,ACCOUNT,account?1:0);last=s;return s;
+    }
+    /** After a drawing: the records are read on the worker, and the page drawn again in place only if they say otherwise. */
+    private void check(){
+        if(reading)return;reading=true;android.content.Context app=a.getApplicationContext();
+        worker.execute(()->{Summary s;try{s=read(app);}catch(RuntimeException e){s=null;}Summary got=s;
+            a.runOnUiThread(()->{reading=false;if(got==null||a.isDestroyed()||got.equals(drawn))return;
+                if(a.on(SettingsActivity.LIBRARY,null))keepFocus(a,a::refresh);});});
+    }
+    /**
+     * Redraws a page in place with focus on the same control: the row whose words start the same (up to its ": "), or
+     * the same place in the list when that row has gone (SettingsActivity.refresh). For a page redrawn after a check.
+     */
+    static void keepFocus(SettingsActivity a,Runnable redraw){
+        android.view.View f=a.getCurrentFocus();String head=f instanceof android.widget.Button?head(((android.widget.Button)f).getText().toString()):null;
+        redraw.run();
+        if(head==null)return;android.view.View again=find(a.sheet(),head);if(again!=null&&again!=a.getCurrentFocus())again.requestFocus();
+    }
+    static String head(String words){String w=words.split("\n")[0];int at=w.indexOf(": ");return at>0?w.substring(0,at+2):w;}
+    private static android.view.View find(android.view.View v,String head){
+        if(v==null||v.getVisibility()!=android.view.View.VISIBLE)return null;
+        if(v instanceof android.widget.Button&&v.isFocusable()&&head(((android.widget.Button)v).getText().toString()).equals(head))return v;
+        if(v instanceof android.view.ViewGroup)for(int i=0;i<((android.view.ViewGroup)v).getChildCount();i++){android.view.View f=find(((android.view.ViewGroup)v).getChildAt(i),head);if(f!=null)return f;}
+        return null;
+    }
+
+    /**
+     * SET-031: only once a media server is set up (otherwise Library offers "Set up" and nothing else). Drawn at once from
+     * the last answer (no encrypted-store read on the main thread), then checked on the worker.
+     */
     void source(){
-        LibraryFolders.Library lib=MediaSources.library(a);if(!lib.ready||Profiles.kids(a))return;
+        if(Profiles.kids(a))return;
+        Summary s=known();drawn=s;check();
+        if(!s.ready)return;
         a.section("Media server");
-        String name=MediaSources.name(a,lib);
-        a.text(name+" · "+PrivacyData.count(lib.folders.size(),"folder","folders")+" in your library",18).setFocusable(false);
+        String name=MediaSources.name(prefs().getString(MediaSources.NAME,""),s.server);
+        a.text(name+" · "+(s.folders<0?"checking its folders…":PrivacyData.count(s.folders,"folder","folders")+" in your library"),18).setFocusable(false);
         String problem=MediaSources.lastProblem(a);
         scanLine=a.text(scanning?"Reading the folders again…":problem!=null?"Last check: "+problem:"",15);if(!scanning&&problem==null)scanLine.setVisibility(android.view.View.GONE);
         LibraryCollector job=LibraryCollector.get(a);jobLine=a.text("",15);jobChanged.run();job.listen(jobChanged);
-        a.button("Name on this TV: "+name,()->EditLock.ask(a,()->rename(lib)));
-        if(MediaSources.accountToo(a)){String now=prefs().getString(MediaSources.PREFERRED,MediaSources.FOLDERS);
+        a.button("Name on this TV: "+name,()->EditLock.ask(a,()->rename(s.server)));
+        if(s.account){String now=prefs().getString(MediaSources.PREFERRED,MediaSources.FOLDERS);
             a.button("Films & TV come from: "+MediaSources.preferredLabel(now),()->EditLock.ask(a,()->new AlertDialog.Builder(a).setTitle("Films & TV come from").setItems(new String[]{MediaSources.preferredLabel(MediaSources.FOLDERS),MediaSources.preferredLabel(MediaSources.ACCOUNT)},
                 (d,n)->{prefs().edit().putString(MediaSources.PREFERRED,n==0?MediaSources.FOLDERS:MediaSources.ACCOUNT).apply();a.refresh();}).show()));}
         a.button(scanning?"Rescanning…":"Rescan the folders now",this::rescan);
         a.button("Refresh posters and details",()->new AlertDialog.Builder(a).setTitle("Refresh posters and details?").setMessage("Posters, backgrounds and summaries kept on this TV are deleted and fetched again as you browse.")
-            .setPositiveButton("Refresh",(d,w)->{PrivacyData.clearPosters(a);a.note("Posters will be fetched again.");}).setNegativeButton("Cancel",null).show());
+            .setPositiveButton("Refresh",(d,w)->refreshPosters()).setNegativeButton("Cancel",null).show());
         a.button("Forget this media server",()->EditLock.ask(a,()->new AlertDialog.Builder(a).setTitle("Forget "+name+"?")
             .setMessage("Its folders (Kids folders too) and the saved list of titles leave this TV. Watch history stays. Nothing on the media server is changed or deleted, and you can choose it again at any time.")
-            .setPositiveButton("Forget",(d,w)->{try{MediaSources.forget(a,lib);a.note(name+" forgotten on this TV.");}catch(Exception e){a.note("Couldn't change this on the TV. Nothing was forgotten.");}a.refresh();}).setNegativeButton("Cancel",null).show()));
+            .setPositiveButton("Forget",(d,w)->forget(name)).setNegativeButton("Cancel",null).show()));
         a.text("The name is only for this TV; the media server keeps its own.",15);
     }
-    private void rename(LibraryFolders.Library lib){
-        EditText f=new EditText(a);f.setSingleLine(true);f.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_CAP_WORDS);f.setHint(lib.name());f.setText(prefs().getString(MediaSources.NAME,""));f.setSaveEnabled(false);
+    /** The saved pictures and the match list are files: deleted on the worker, with the same words as before. */
+    private void refreshPosters(){
+        android.content.Context app=a.getApplicationContext();
+        worker.execute(()->{PrivacyData.clearPosters(app);a.runOnUiThread(()->{if(!a.isDestroyed())a.note("Posters will be fetched again.");});});
+    }
+    /** The folders are read and forgotten on the worker (the encrypted store and the saved list), with the same words. */
+    private void forget(String name){
+        android.content.Context app=a.getApplicationContext();
+        worker.execute(()->{boolean done;
+            try{LibraryFolders.Library lib=MediaSources.library(app);MediaSources.forget(app,lib);last=new Summary(false,"",0,MediaSources.accountToo(app));HubBuilder.remember(app,FOLDERS,0);done=true;}catch(Exception e){done=false;}
+            boolean ok=done;a.runOnUiThread(()->{if(a.isDestroyed())return;a.note(ok?name+" forgotten on this TV.":"Couldn't change this on the TV. Nothing was forgotten.");a.refresh();});});
+    }
+    private void rename(String server){
+        EditText f=new EditText(a);f.setSingleLine(true);f.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_CAP_WORDS);f.setHint(MediaSources.name("",server));f.setText(prefs().getString(MediaSources.NAME,""));f.setSaveEnabled(false);
         new AlertDialog.Builder(a).setTitle("Name on this TV").setMessage("Leave it empty to use the server's own name.").setView(f).setNegativeButton("Cancel",null)
             .setPositiveButton("Save",(d,w)->{String n=f.getText().toString().trim();
                 if(!MediaSources.validName(n)){a.note("Use up to "+MediaSources.NAME_MAX+" letters, numbers and spaces. Nothing was changed.");return;}
                 if(n.isEmpty())prefs().edit().remove(MediaSources.NAME).apply();else prefs().edit().putString(MediaSources.NAME,n).apply();a.refresh();}).show();
     }
+    /** The folders are read on the worker too (the encrypted store), then walked again from the top. */
     private void rescan(){
-        if(scanning)return;scanning=true;LibraryFolders.Library lib=MediaSources.library(a);android.content.Context app=a.getApplicationContext();
+        if(scanning)return;scanning=true;android.content.Context app=a.getApplicationContext();
         if(scanLine!=null){scanLine.setText("Reading the folders again…");scanLine.setVisibility(android.view.View.VISIBLE);}
         worker.execute(()->{String words;
-            try{int n=MediaSources.rescan(app,lib);words="Done: "+PrivacyData.count(n,"title","titles")+" in your library.";}
+            try{LibraryFolders.Library lib=MediaSources.library(app);int n=MediaSources.rescan(app,lib);words="Done: "+PrivacyData.count(n,"title","titles")+" in your library.";}
             catch(Exception e){words=MediaSources.problem(MediaSources.kind(e));}
             String w=words;a.runOnUiThread(()->{scanning=false;a.note(w);if(a.on(SettingsActivity.LIBRARY,null))a.refresh();});});
     }

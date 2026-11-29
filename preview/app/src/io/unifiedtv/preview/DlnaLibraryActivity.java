@@ -25,11 +25,13 @@ import java.util.*;
  *
  * Loading always says so. The list is made by the app's background job (LibraryCollector), never by this screen, so Back
  * never stops it (owner's TCL, build run 99): while it runs, the titles found so far are shown with one progress line
- * ("Finding your films… 120 so far. This carries on in the background — you can press Back."), and the full-page
- * counter appears only while nothing at all has been found. Focus never waits for the network: pictures arrive when
- * ready (Posters), and a tile without one is a dark glass title card. With no TMDB key, Adults see one line saying so
- * (Posters.ROW_HINT); OK on it opens Settings' Film posters step. A key added meanwhile (phone setup) is picked up when
- * this screen comes back, and the background job then looks the posters up.
+ * ("Finding your films… 120 so far. This carries on in the background — you can press Back."). While nothing at all has
+ * been found, the shape of the rows shows as quiet glass tiles under one calm line, never a bare counting page (owner,
+ * November 2026). Focus never waits for the network: covers arrive when ready (Posters), in the order the household sees
+ * them (the tile in focus first, then its row, then the rows below), and a tile without one is a designed title card
+ * with its own name (PosterView). With no TMDB key, Adults see one line saying so ({@link #COVERS_HINT}); OK on it opens
+ * Settings' Film posters step. A key added meanwhile (phone setup) is picked up when this screen comes back, and the
+ * background job then looks the posters up.
  *
  * Profiles (owner, 25 October 2026): Kids see only titles in folders marked for Kids, within the Kids ratings; with no
  * Kids folders they see "Ask an adult". Adults see everything, with a Kids row. The player checks Kids again at play time.
@@ -43,6 +45,10 @@ public final class DlnaLibraryActivity extends Screen {
     static final long BACKDROP_SETTLE_MS=135;
     /** While the list is being made, the rows take in new titles at most this often (the tile in focus stays in focus). */
     static final long REBUILD_MS=4000;
+    /** Found some, but the list handed over doesn't hold them yet: asked for again this soon. */
+    static final long RETRY_MS=400;
+    /** With no poster key (Adults only): the one plain line on why there are no covers; OK on it opens that setting. */
+    static final String COVERS_HINT="Add a poster key to show covers · Settings > Library & Media > Film posters";
     enum Kind{ROWS,GRID,SHOW,SEARCH}
     private static final class Place{final Kind kind;final String title,rowId,showKey;String query="",focus="";int shown=GRID_CHUNK;
         Place(Kind kind,String title,String rowId,String showKey){this.kind=kind;this.title=title;this.rowId=rowId;this.showKey=showKey;}}
@@ -171,7 +177,7 @@ public final class DlnaLibraryActivity extends Screen {
         heroMeta.setPadding(0,px(6),0,px(8));hero.addView(heroTitle);hero.addView(heroMeta);hero.addView(heroText,new LinearLayout.LayoutParams(px(1000),-2));
         content.addView(hero,new LinearLayout.LayoutParams(-1,px(250)));
         // No key: one line that says why the tiles have no posters; OK on it opens Settings' Film posters step (phone setup).
-        keyHint=pill(Posters.ROW_HINT,this::addKey);keyHint.setTextSize(TypedValue.COMPLEX_UNIT_PX,22*unit);keyHint.setVisibility(View.GONE);
+        keyHint=pill(COVERS_HINT,this::addKey);keyHint.setTextSize(TypedValue.COMPLEX_UNIT_PX,22*unit);keyHint.setVisibility(View.GONE);
         LinearLayout.LayoutParams hl=new LinearLayout.LayoutParams(-2,-2);hl.bottomMargin=px(6);content.addView(keyHint,hl);
         area=new FrameLayout(this);content.addView(area,new LinearLayout.LayoutParams(-1,0,1));
         root.addView(content,new FrameLayout.LayoutParams(-1,-1));
@@ -221,21 +227,33 @@ public final class DlnaLibraryActivity extends Screen {
         return LibraryCatalogue.build(index,lib,HouseholdSettings.scheme(getApplicationContext()),ResumeStore.load(getApplicationContext()),
             Favourites.load(getSharedPreferences(HouseholdSettings.PREFS,0)),System.currentTimeMillis());
     }
-    /** Only while nothing at all has been found yet: a spinner and a count, never a blank screen. */
+    /**
+     * Only while nothing at all has been found yet (owner, November 2026: "it's counting", with nothing to look at): the
+     * shape of the rows to come, as quiet glass tiles, with one calm line at the top ("Finding your films…") and Back in
+     * focus. No full-page counter: the first titles found replace the tiles, and their covers follow as they arrive.
+     */
     private void loading(int found){
         if(!firstLoad)return;
-        TextView count=area.findViewWithTag("count");
-        if(count==null){area.removeAllViews();heroTitle.setText("Your Films & TV");heroMeta.setText("");heroText.setText("");
-            LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);box.setGravity(Gravity.CENTER_HORIZONTAL);
-            ProgressBar spin=new ProgressBar(this,null,android.R.attr.progressBarStyleLarge);spin.setIndeterminate(true);spin.setContentDescription("Loading");spin.setTag("spinner");
-            box.addView(spin,new LinearLayout.LayoutParams(px(96),px(96)));
-            TextView t=words("Finding your films and TV…",32,0xFFF4F7FB,true,2);t.setGravity(Gravity.CENTER);t.setPadding(0,px(24),0,px(8));box.addView(t);
-            count=words("",24,0xFFC3CEDD,false,2);count.setGravity(Gravity.CENTER);count.setTag("count");box.addView(count);
-            TextView once=words("Your titles appear here as they are found. "+LibraryCollector.BACKGROUND,22,0xFFC3CEDD,false,2);once.setGravity(Gravity.CENTER);once.setPadding(0,px(8),0,0);box.addView(once);
-            Button back=pill("Back",this::finish);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);lp.topMargin=px(28);box.addView(back,lp);
-            FrameLayout.LayoutParams at=new FrameLayout.LayoutParams(-1,-2,Gravity.CENTER_HORIZONTAL);at.topMargin=px(40);area.addView(box,at);back.requestFocus();}
-        count.setText(found<=0?"Reading your folders":found==1?"1 video found so far":LibraryCollector.videos(found)+" found so far");
+        if(area.findViewWithTag(FINDING)==null){area.removeAllViews();heroTitle.setText("Your Films & TV");heroMeta.setText("");heroText.setText("");
+            LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);box.setTag(FINDING);
+            // The words and Back first, so they always fit; the tiles below may run off the foot of the screen.
+            TextView once=words("Your titles appear here as they are found. "+LibraryCollector.BACKGROUND,22,0xFFC3CEDD,false,2);once.setPadding(px(6),0,0,px(10));box.addView(once);
+            Button back=pill("Back",this::finish);box.addView(back,new LinearLayout.LayoutParams(-2,-2));
+            for(String label:new String[]{"Recently added","Films"}){
+                TextView l=words(label,28,0x99F4F7FB,true,1);l.setPadding(px(6),px(14),0,px(6));box.addView(l);
+                LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);row.setPadding(px(8),px(8),0,px(8));
+                for(int i=0;i<7;i++){View tile=new View(this);GradientDrawable g=new GradientDrawable();g.setColor(0x1AFFFFFF);g.setStroke(Math.max(1,px(1.5f)),0x24FFFFFF);g.setCornerRadius(px(14));tile.setBackground(g);
+                    tile.setFocusable(false);tile.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);row.addView(tile,tileParams());}
+                box.addView(row);
+            }
+            area.addView(box);back.requestFocus();handler.post(()->{if(back.isAttachedToWindow()&&getCurrentFocus()==null)back.requestFocus();});}
+        setStatus(true,finding(found));
     }
+    /** The calm line while the first list is made: "Finding your films…", then "Finding your films… 312 so far". */
+    static String finding(int found){return found<=0?"Finding your films…":"Finding your films… "+LibraryCollector.number(found)+" so far";}
+    /** For tests: whether the first-look tiles (nothing found yet) are showing. */
+    boolean finding(){return area!=null&&area.findViewWithTag(FINDING)!=null;}
+    private static final String FINDING="finding";
     /**
      * The background job moved on: the count, the progress line, the titles found so far (at most every
      * {@link #REBUILD_MS}, the tile in focus kept) and, when the list is done, the final rows.
@@ -243,7 +261,7 @@ public final class DlnaLibraryActivity extends Screen {
     private void collectorChanged(){
         if(isFinishing()||isDestroyed()||lib==null||!lib.ready)return;
         LibraryCollector.Status s=collector.status();
-        if(firstLoad)loading(s.found);
+        if(firstLoad){loading(s.found);if(s.stalled)setStatus(false,"");}   // stuck: the words go (LibraryCollector.stallMs)
         else setStatus(s.moving(),s.busy()?s.line():s.stale&&s.phase!=LibraryCollector.Phase.IDLE?"Showing your saved list. Some folders didn't answer.":"");
         long now=android.os.SystemClock.uptimeMillis();
         if(s.scanning()&&s.found>0&&s.found!=shownFound&&(cat==null||now-rebuiltAt>=REBUILD_MS)){shownFound=s.found;rebuiltAt=now;rebuild(false);}
@@ -263,7 +281,10 @@ public final class DlnaLibraryActivity extends Screen {
         int mine=generation;
         quick.execute(()->{LibraryIndex.Index index=LibraryIndex.latest(getApplicationContext(),lib);
             LibraryCatalogue.Catalogue built=index.size()>0||last?build(index):null;
-            handler.post(()->{if(mine!=generation||isFinishing()||built==null)return;
+            handler.post(()->{if(mine!=generation||isFinishing())return;
+                // The count can be ahead of the list it describes (the job says how many it has found a moment before it
+                // hands the titles over): look again shortly rather than wait for the next page from the media server.
+                if(built==null){if(!last){shownFound=-1;handler.removeCallbacks(collectorChanged);handler.postDelayed(collectorChanged,RETRY_MS);}return;}
                 LibraryCatalogue.Catalogue old=cat;cat=built;
                 if(old==null||firstLoad){firstLoad=false;topBar();show();LibraryCollector.Status s=collector.status();setStatus(s.moving(),s.busy()?s.line():"");}
                 else if(changed(old,built)&&page()!=Kind.SEARCH)refreshPage();   // never under someone typing a search
@@ -300,18 +321,19 @@ public final class DlnaLibraryActivity extends Screen {
         if(cat.isEmpty()){message(lib.kids?"Nothing in the Kids folders yet.":"No videos found in your folders yet.",lib.kids?"Ask an adult to add some.":"Check that the folders you chose hold your films and programmes.",lib.kids?null:"Your folders",lib.kids?null:(Runnable)this::setup);return;}
         ScrollView sv=new ScrollView(this);sv.setFocusable(false);sv.setVerticalScrollBarEnabled(false);sv.setClipToPadding(false);
         LinearLayout list=new LinearLayout(this);list.setOrientation(LinearLayout.VERTICAL);list.setPadding(0,0,0,px(80));sv.addView(list);
-        PosterView again=null,first=null;
+        PosterView again=null,first=null;List<List<PosterView>> lines=new ArrayList<>();
         for(LibraryCatalogue.Row r:cat.rows){
-            List<LibraryCatalogue.Card> cards=new ArrayList<>(r.shown());
+            List<LibraryCatalogue.Card> cards=new ArrayList<>(r.shown());List<PosterView> drawn=new ArrayList<>();lines.add(drawn);
             TextView label=words(r.label+(r.all.size()>3&&!r.id.equals("continue")?"  ·  "+r.all.size():""),28,0xFFF4F7FB,true,1);label.setPadding(px(6),px(14),0,px(6));list.addView(label);
             HorizontalScrollView hs=new HorizontalScrollView(this);hs.setHorizontalScrollBarEnabled(false);hs.setFocusable(false);hs.setClipToPadding(false);hs.setPadding(px(8),px(8),px(80),px(8));
             LinearLayout line=new LinearLayout(this);line.setOrientation(LinearLayout.HORIZONTAL);hs.addView(line);
-            for(int i=0;i<cards.size();i++){PosterView v=tile(cards.get(i),cards,i);line.addView(v,tileParams());if(first==null)first=v;if(cards.get(i).key().equals(p.focus))again=v;}
+            for(int i=0;i<cards.size();i++){PosterView v=tile(cards.get(i),cards,i);drawn.add(v);line.addView(v,tileParams());if(first==null)first=v;if(cards.get(i).key().equals(p.focus))again=v;}
             if(!r.id.equals("continue")&&r.all.size()>3){PosterView all=action("All "+r.label.toLowerCase(Locale.ROOT).replace("tv","TV"),r.all.size()==1?"1 title":r.all.size()+" titles",()->{rememberFocus();stack.push(new Place(Kind.GRID,r.label,r.id,null));show();});line.addView(all,tileParams());}
             list.addView(hs);
         }
         area.addView(sv);
         PosterView target=again!=null?again:first;p.focus="";if(target!=null){PosterView t=target;t.requestFocus();handler.post(t::requestFocus);}
+        askInOrder(lines,target);
     }
     private LinearLayout.LayoutParams tileParams(){LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(px(208),px(312));lp.setMarginEnd(px(20));return lp;}
     private void grid(Place p,String title,List<LibraryCatalogue.Card> all){
@@ -322,16 +344,18 @@ public final class DlnaLibraryActivity extends Screen {
     private void season(Place p,LibraryCatalogue.Show s){
         heading(s.name,(s.year.isEmpty()?"":s.year+"  ·  ")+(s.episodes.size()==1?"1 episode":s.episodes.size()+" episodes"));
         ScrollView sv=new ScrollView(this);sv.setFocusable(false);sv.setVerticalScrollBarEnabled(false);LinearLayout list=new LinearLayout(this);list.setOrientation(LinearLayout.VERTICAL);list.setPadding(0,0,0,px(80));sv.addView(list);
-        PosterView again=null,first=null;
+        PosterView again=null,first=null;List<List<PosterView>> lines=new ArrayList<>();
         for(int season:s.seasons()){
             List<LibraryCatalogue.Card> cards=new ArrayList<>();for(LibraryCatalogue.Title t:s.episodes)if(t.season==season)cards.add(new LibraryCatalogue.Card(t));
+            List<PosterView> drawn=new ArrayList<>();lines.add(drawn);
             list.addView(words(season<0?"Episodes":season==0?"Specials":"Season "+season,28,0xFFF4F7FB,true,1));
             HorizontalScrollView hs=new HorizontalScrollView(this);hs.setHorizontalScrollBarEnabled(false);hs.setFocusable(false);hs.setClipToPadding(false);hs.setPadding(px(8),px(8),px(80),px(8));
             LinearLayout line=new LinearLayout(this);hs.addView(line);
-            for(int i=0;i<cards.size();i++){PosterView v=tile(cards.get(i),cards,i);line.addView(v,tileParams());if(first==null)first=v;if(cards.get(i).key().equals(p.focus))again=v;}
+            for(int i=0;i<cards.size();i++){PosterView v=tile(cards.get(i),cards,i);drawn.add(v);line.addView(v,tileParams());if(first==null)first=v;if(cards.get(i).key().equals(p.focus))again=v;}
             list.addView(hs);
         }
         area.addView(sv);PosterView target=again!=null?again:first;p.focus="";if(target!=null){PosterView t=target;t.requestFocus();handler.post(t::requestFocus);}
+        askInOrder(lines,target);
     }
     private void search(Place p){
         LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);
@@ -372,10 +396,10 @@ public final class DlnaLibraryActivity extends Screen {
         LinearLayout grid=new LinearLayout(this);grid.setOrientation(LinearLayout.VERTICAL);grid.setPadding(px(8),px(8),0,px(80));sv.addView(grid);box.addView(sv,new LinearLayout.LayoutParams(-1,-1));
         int columns=Math.max(3,(getResources().getDisplayMetrics().widthPixels-px(160))/(px(208)+px(20)));
         int shown=Math.min(all.size(),Math.max(GRID_CHUNK,p.shown));List<LibraryCatalogue.Card> visible=all.subList(0,shown);
-        PosterView again=null,first=null;LinearLayout line=null;
+        PosterView again=null,first=null;LinearLayout line=null;List<PosterView> drawn=new ArrayList<>();
         for(int i=0;i<visible.size();i++){
             if(i%columns==0){line=new LinearLayout(this);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);lp.bottomMargin=px(20);grid.addView(line,lp);}
-            PosterView v=tile(visible.get(i),visible,i);line.addView(v,tileParams());if(first==null)first=v;if(visible.get(i).key().equals(p.focus))again=v;
+            PosterView v=tile(visible.get(i),visible,i);drawn.add(v);line.addView(v,tileParams());if(first==null)first=v;if(visible.get(i).key().equals(p.focus))again=v;
         }
         if(shown<all.size()){
             if(line==null||line.getChildCount()>=columns){line=new LinearLayout(this);grid.addView(line);}
@@ -384,17 +408,47 @@ public final class DlnaLibraryActivity extends Screen {
         }
         PosterView target=again!=null?again:(p.kind==Kind.SEARCH?null:first);p.focus="";
         if(target!=null){PosterView t=target;t.requestFocus();handler.post(t::requestFocus);}
+        askInOrder(Collections.singletonList(drawn),target);
     }
 
     // --- tiles
+    /**
+     * Where a tile in focus sends its neighbours in the picture queue, nearest first: itself, the next two to the right
+     * (where the remote usually goes), the one to its left, then further out. Each is put at the front in turn, so this
+     * list is walked backwards and the tile in focus ends up first.
+     */
+    private static final int[] NEAREST={0,1,2,-1,3,4,-2};
+    /** The tile's picture now if it is in memory; otherwise it is asked for (at the back of the queue, or at the front). */
+    private void ask(PosterView v,boolean urgent){
+        LibraryCatalogue.Card card=v.card;if(card==null||v.hasArt())return;
+        Bitmap b=posters.cachedPoster(card);if(b!=null){v.art(b);return;}
+        posters.poster(card,udn,urgent,bmp->{if(v.card==card&&bmp!=null&&!v.hasArt())v.art(bmp);});
+    }
+    /**
+     * After a page is drawn (owner, November 2026: "zero cover art" while the library filled): every tile's picture is
+     * asked for in the order the household will see them. The row in focus first, from the tile in focus rightwards and
+     * then back to its left, then the rows below it, then those above, nearest first. The tile in focus and its neighbours
+     * have already gone to the front of the queue (its focus listener).
+     */
+    static <T> List<T> seeingOrder(List<List<T>> lines,T focused){
+        int row=-1,col=0;
+        for(int r=0;r<lines.size()&&row<0;r++){int i=lines.get(r).indexOf(focused);if(i>=0){row=r;col=i;}}
+        List<T> out=new ArrayList<>();
+        if(row>=0){List<T> l=lines.get(row);out.addAll(l.subList(col,l.size()));for(int i=col-1;i>=0;i--)out.add(l.get(i));}
+        for(int r=row+1;r<lines.size();r++)out.addAll(lines.get(r));
+        for(int r=row-1;r>=0;r--)out.addAll(lines.get(r));
+        return out;
+    }
+    private void askInOrder(List<List<PosterView>> lines,PosterView focused){for(PosterView v:seeingOrder(lines,focused))ask(v,false);}
     private PosterView tile(LibraryCatalogue.Card card,List<LibraryCatalogue.Card> neighbours,int at){
         PosterView v=new PosterView(this,unit,calm);v.show(card);
-        Bitmap b=posters.cachedPoster(card);if(b!=null)v.art(b);else posters.poster(card,udn,false,bmp->{if(v.card==card&&bmp!=null)v.art(bmp);});
+        Bitmap b=posters.cachedPoster(card);if(b!=null)v.art(b);   // otherwise asked for once the page is drawn (askInOrder)
         v.setOnClickListener(x->open(card));
         v.setOnLongClickListener(x->{actions(card);return true;});   // hold OK
         v.setOnFocusChangeListener((x,focused)->{if(!focused)return;hero(card);
-            // The tile in focus and its neighbours come first in the picture queue.
-            for(int d=-2;d<=4;d++){int i=at+d;if(i<0||i>=neighbours.size())continue;LibraryCatalogue.Card n=neighbours.get(i);if(posters.cachedPoster(n)==null)posters.poster(n,udn,true,d==0?bmp->{if(v.card==card&&bmp!=null&&!v.hasArt())v.art(bmp);}:null);}});
+            // The tile in focus and its neighbours jump the picture queue, the tile in focus first (NEAREST).
+            for(int k=NEAREST.length-1;k>=0;k--){int d=NEAREST[k],i=at+d;if(i<0||i>=neighbours.size())continue;LibraryCatalogue.Card n=neighbours.get(i);
+                if(d==0)ask(v,true);else if(posters.cachedPoster(n)==null)posters.poster(n,udn,true,null);}});
         return v;
     }
     private PosterView action(String title,String detail,Runnable run){
