@@ -142,6 +142,9 @@ public class DockFitTest {
         Map<String,String> m=new LinkedHashMap<>(apps());m.put(LiveTvProtection.NORDVPN,"NordVPN");m.put("com.example.tunnel","Tunnel");
         List<String> offered=names(DockPicker.liveChoices(m,"",Collections.singleton("com.example.tunnel"),"io.unifiedtv.preview"));
         assertFalse(offered.contains("NordVPN"));assertFalse("an app that can run a VPN",offered.contains("Tunnel"));assertTrue(offered.contains("ReamSmartz"));
+        // Owner's Sony: ReamSmartz (built on IPTV Smarters) declares a VPN service for its own optional VPN. It is still offered.
+        offered=names(DockPicker.liveChoices(m,"",new java.util.HashSet<>(Arrays.asList("com.example.tunnel","com.example.reamsmartz")),"io.unifiedtv.preview"));
+        assertEquals("an IPTV app with its own VPN option is still a Live TV choice, first","ReamSmartz",offered.get(0));assertFalse(offered.contains("Tunnel"));
     }
     @Test public void theLiveTvListPutsLikelyLiveTvAppsFirst(){
         List<String> offered=names(DockPicker.liveChoices(apps(),""));

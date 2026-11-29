@@ -89,7 +89,9 @@ final class DockPicker {
     static List<Choice> liveChoices(Map<String,String> launchable,String query,Set<String> vpnApps,String own){
         List<Choice> first=new ArrayList<>(),rest=new ArrayList<>();
         for(Map.Entry<String,String> e:launchable.entrySet()){String pkg=e.getKey(),name=e.getValue()==null||e.getValue().trim().isEmpty()?pkg:e.getValue().trim();
-            if(notLiveTv(pkg,name,own)||(vpnApps!=null&&vpnApps.contains(pkg))||!matches(name,pkg,query))continue;Choice c=new Choice(pkg,pkg,name,false);(liveLike(pkg,name)?first:rest).add(c);}
+            // An IPTV app with its own built-in VPN option (Smarters-based apps such as ReamSmartz; owner's Sony) is still a Live
+            // TV app: only an app that can run a VPN and isn't recognisably Live TV is left out.
+            if(notLiveTv(pkg,name,own)||(vpnApps!=null&&vpnApps.contains(pkg)&&!liveLike(pkg,name))||!matches(name,pkg,query))continue;Choice c=new Choice(pkg,pkg,name,false);(liveLike(pkg,name)?first:rest).add(c);}
         first.sort(byName());rest.sort(byName());first.addAll(rest);return first;
     }
 

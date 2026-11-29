@@ -131,7 +131,8 @@ final class LiveTvProtection {
      * app with no Home-screen entry is the TV's own plumbing (a TCL data saver, say), not a VPN the household chose.
      * NordVPN always counts while enabled.
      */
-    static final String OFF="turned off",PLUMBING="part of the TV's system, with no app to open";
+    static final String OFF="turned off",PLUMBING="part of the TV's system, with no app to open",
+        LIVE_APP="a Live TV app with its own VPN option (not counted as the VPN)";
     static String ignoredBecause(String pkg,boolean enabled,boolean system,boolean launchable){
         if(!enabled)return OFF;
         if(NORDVPN.equals(pkg))return null;
@@ -152,9 +153,13 @@ final class LiveTvProtection {
             android.content.pm.ApplicationInfo ai=r.serviceInfo.applicationInfo;
             boolean enabled=ai==null||ai.enabled,system=ai!=null&&(ai.flags&android.content.pm.ApplicationInfo.FLAG_SYSTEM)!=0;
             boolean launchable=false;try{launchable=pm.getLeanbackLaunchIntentForPackage(pkg)!=null||pm.getLaunchIntentForPackage(pkg)!=null;}catch(RuntimeException ignored){}
+            String label;try{label=String.valueOf(ai==null?pkg:pm.getApplicationLabel(ai));}catch(RuntimeException e){label=pkg;}
+            out.labels.put(pkg,label);
             String why=ignoredBecause(pkg,enabled,system,launchable);
+            // IPTV Smarters-based apps (ReamSmartz on the owner's Sony) declare a VPN service for their own optional VPN:
+            // they are the Live TV app, never "the VPN" that protects it.
+            if(why==null&&Endpoint.protectedApp(pkg,label,c.getSharedPreferences("unified-tv-preview",0).getString(DockPicker.LIVE_PREF,"")))why=LIVE_APP;
             if(why==null)out.counted.add(pkg);else out.ignored.put(pkg,why);
-            try{out.labels.put(pkg,String.valueOf(ai==null?pkg:pm.getApplicationLabel(ai)));}catch(RuntimeException e){out.labels.put(pkg,pkg);}
         }}catch(RuntimeException ignored){}
         return out;
     }
