@@ -23,6 +23,7 @@ Nothing in a release has been tested on a television unless the entry says so. P
   - Settings is split into page files, and unused code is removed.
 
   **Not tested** on a television.
+- **Films & TV first look, and three Settings pages that no longer stutter:** while the first list is made, Your Films & TV shows the shape of its rows under one calm line ("Finding your films… 312 so far"), never a bare counting page, then the titles found so far. Covers arrive in the order you see them, the highlighted title first. A title with no cover shows its own name on a card marked FILM or TV; with no poster key, one line says "Add a poster key to show covers" and opens Settings > Library & Media. Back still leaves the scan running. The media server rows in Settings > Library & Media, Connections & Devices, and Doorbell, alarms & this TV now read and save the encrypted store in the background. They draw at once from the last answer and keep focus where you are. **Not tested on a television.**
 
 ### Added
 

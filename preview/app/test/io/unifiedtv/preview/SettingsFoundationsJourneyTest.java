@@ -156,8 +156,9 @@ public class SettingsFoundationsJourneyTest {
             press(a,"Subtitle size: Standard");Shadows.shadowOf(dialog()).clickOnItem(1);idle();assertEquals(Accessibility.LARGE,prefs().getString(PlaybackPrefs.SUBTITLES,""));
             assertNotNull("the local name",find(root(a),"Name on this TV: Loft"));assertNotNull(find(root(a),"Rescan the folders now"));
             press(a,"Forget this media server");AlertDialog d=dialog();assertTrue(message(d).contains("Watch history stays"));ok(d);
-            assertTrue("the folders left this TV",store.read(LibraryFolders.STORE).length()==0);assertFalse(prefs().contains(MediaSources.NAME));
-            assertNull(find(root(a),"Forget this media server"));
+            // Forgotten on the worker (the encrypted store), then the page drawn again in place.
+            LibraryJourneyTest.until("the folders left this TV",()->store.read(LibraryFolders.STORE).length()==0&&find(root(a),"Forget this media server")==null);
+            assertFalse(prefs().contains(MediaSources.NAME));
         }
     }
     // SET-021: a dock app that's gone is listed; removing it changes Home only.

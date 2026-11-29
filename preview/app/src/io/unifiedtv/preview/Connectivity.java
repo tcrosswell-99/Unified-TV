@@ -74,8 +74,10 @@ final class Connectivity {
             catch(Exception e){failure=MediaSources.kind(e);}
         }
         out.add(media(lib.ready,MediaSources.name(c,lib),failure));
+        HubBuilder.remember(c,HubBuilder.MEDIA,lib.ready?1:0);   // the next drawing says the same at once (unchecked)
         String ha;
-        try{JSONObject saved=new Vault(c).read("ha");ha=HaStatus.before(saved);if(ha==null){Exception error=null;try{LocalApi.get(saved,"/api/");}catch(Exception e){error=e;}ha=HaStatus.after(error);}}
+        try{JSONObject saved=new Vault(c).read("ha");HubBuilder.remember(c,HubBuilder.HA,HubBuilder.homeAssistant(saved)?1:0);
+            ha=HaStatus.before(saved);if(ha==null){Exception error=null;try{LocalApi.get(saved,"/api/");}catch(Exception e){error=e;}ha=HaStatus.after(error);}}
         catch(Exception e){ha=null;}
         out.add(homeAssistant(ha));
         long now=System.currentTimeMillis();android.content.SharedPreferences p=c.getSharedPreferences(HouseholdSettings.PREFS,0);android.content.SharedPreferences.Editor e=p.edit();
@@ -83,11 +85,17 @@ final class Connectivity {
         e.apply();
         return out;
     }
-    /** Before the first check: what is set up, in the same words, without touching the network. */
-    static List<Row> unchecked(Context c){
-        List<Row> out=new ArrayList<>();LibraryFolders.Library lib=MediaSources.library(c);
-        if(!lib.ready)out.add(media(false,"",0));
-        if(!SetupPages.haSaved(c))out.add(homeAssistant(null));
+    /**
+     * Before the first check: what is known not to be set up, in the same words, without touching the network or the
+     * encrypted store (2 GB TVs: a main-thread read of it stutters). Drawn from the remembered answers (HubBuilder.known,
+     * plain numbers): nothing is said of what isn't known yet, and {@link #check} remembers what it finds.
+     */
+    static List<Row> unchecked(Context c){return unchecked(c.getSharedPreferences(HouseholdSettings.PREFS,0));}
+    static List<Row> unchecked(android.content.SharedPreferences p){
+        List<Row> out=new ArrayList<>();
+        Integer media=HubBuilder.known(p,HubBuilder.MEDIA),ha=HubBuilder.known(p,HubBuilder.HA);
+        if(media!=null&&media==0)out.add(media(false,"",0));
+        if(ha!=null&&ha==0)out.add(homeAssistant(null));
         return out;
     }
 }

@@ -49,23 +49,67 @@ final class HouseholdPage {
         ROOM_LINE = "How Home Assistant knows this TV, for showing alerts here.";
     static final String ROOM = "room";
 
+    /** A row's value before the household record has been read (a moment, on the worker): never "Not set up" by guess. */
+    static final String CHECKING = "checking…";
     private final SettingsActivity a;
+    /** Home Assistant itself (the network): slow, so never in front of a save. */
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    /**
+     * The household record (encrypted): read and saved here, never on the main thread (2 GB TVs; owner's Sony, build run
+     * 106). One at a time, so a save always starts from the record as saved; a save under way finishes even as Settings
+     * closes.
+     */
+    private final Lanes.Lane saves = Lanes.serial("household-record");
     private HaEntities.Snapshot snapshot;
     private boolean loading;
+    /**
+     * The record as last read or saved, in memory for this Settings visit only (never written in plain): the page draws
+     * from it at once, and it is read again on the worker each time the page is entered. Null until first read.
+     */
+    private JSONObject config;
+    private boolean configStale = true, configReading;
+    /** Home Assistant set up, as the worker last found it (null: not yet; the remembered answer is used meanwhile). */
+    private Boolean haSaved;
     /** The list open inside the sheet (a record key, or ROOM), and whether it shows everything. */
     private String picking; private boolean everything;
 
     HouseholdPage(SettingsActivity activity) { a = activity; }
-    void close() { worker.shutdownNow(); }
-    /** Leaving the page: the next visit reads Home Assistant again. */
-    void reset() { snapshot = null; picking = null; everything = false; }
+    void close() { worker.shutdownNow(); saves.closeWhenDone(); }
+    /** Leaving the page: the next visit reads Home Assistant and the record again (drawing first from what it had). */
+    void reset() { snapshot = null; picking = null; everything = false; configStale = true; haSaved = null; }
     /** Tests: what Home Assistant would answer, without a network. */
     static volatile HaEntities.Snapshot snapshotForTests;
     /** Which list is open inside the sheet; null on the page itself. */
     String picking() { return picking; }
 
-    private JSONObject config() { try { return new Vault(a).read("household"); } catch (Exception e) { return new JSONObject(); } }
+    /** What the page draws from: the record as last read (an empty one until then; {@link #known} says which). */
+    private JSONObject config() { return config == null ? new JSONObject() : config; }
+    private boolean known() { return config != null; }
+    /** The encrypted record itself: on the worker only. An empty record when there is none or it can't be read. */
+    static JSONObject read(android.content.Context c) { try { return new Vault(c).read("household"); } catch (Exception e) { return new JSONObject(); } }
+    /** Reads the record on the worker; the page is drawn again in place only if it says something new. */
+    private void readConfig() {
+        if (configReading) return; configReading = true; android.content.Context app = a.getApplicationContext();
+        saves.execute(() -> { JSONObject next = read(app);
+            a.runOnUiThread(() -> { configReading = false; if (a.isDestroyed()) return;
+                boolean changed = config == null || !config.toString().equals(next.toString()); config = next; configStale = false;
+                if (changed && a.on(-1, SettingsActivity.HOUSEHOLD)) LibraryPage.keepFocus(a, a::refresh); }); });
+    }
+    /** A change to the record, made on the worker: read afresh, changed, saved. */
+    interface Change { void apply(JSONObject config) throws Exception; }
+    /**
+     * Saves off the main thread with the same words as before: on success the page's copy becomes the saved record and
+     * {@code done} runs on the main thread; on failure "Couldn't save on this TV. Nothing was changed." and nothing else.
+     */
+    private void change(Change change, Runnable done) {
+        android.content.Context app = a.getApplicationContext();
+        saves.execute(() -> { JSONObject next = read(app); boolean ok;
+            try { change.apply(next); new Vault(app).save("household", next); ok = true; } catch (Exception e) { ok = false; }
+            boolean saved = ok;
+            a.runOnUiThread(() -> { if (a.isDestroyed()) return;
+                if (!saved) { a.note(SetupPages.SAVE_FAILED); return; }
+                config = next; configStale = false; if (done != null) done.run(); }); });
+    }
     /** This TV: the saved TCL or Sony choice, else by maker. A Frame saved by an older version counts as unset. */
     static String room(String saved, String manufacturer) {
         for (String[] r : HaEntities.ANDROID_ROOMS) if (r[0].equals(saved)) return saved;
@@ -78,27 +122,40 @@ final class HouseholdPage {
         return !key.equals("xbox") || room.equals("sony");
     }
 
+    /**
+     * Home Assistant on the worker: whether it is set up (remembered as a plain answer), what it knows, and the one clear
+     * doorbell chosen by itself and saved (on the record's own worker, before the page is drawn again with all of it).
+     */
     private void refresh() {
         if (loading) return; loading = true;
-        android.content.Context app = a.getApplicationContext();
+        android.content.Context app = a.getApplicationContext(); String room = room();
         worker.execute(() -> {
+            boolean saved = HubBuilder.homeAssistant(app);
             HaEntities.Snapshot next = snapshotForTests;
             if (next == null) { JSONObject ha; try { ha = new Vault(app).read("ha"); } catch (Exception e) { ha = new JSONObject(); } next = HaEntities.fetch(ha); }
-            HaEntities.Snapshot done = next;
-            a.runOnUiThread(() -> { loading = false; snapshot = done; autoSelect(); if (a.on(-1, SettingsActivity.HOUSEHOLD)) a.refresh(); });
+            HaEntities.Snapshot done = next; JSONObject[] record = {null}; boolean[] failed = {false};
+            try { saves.submit(() -> { JSONObject was = read(app), now; try { now = new JSONObject(was.toString()); } catch (Exception e) { now = was; }
+                if (autoSelect(now, done, room)) { try { new Vault(app).save("household", now); record[0] = now; } catch (Exception e) { record[0] = was; failed[0] = true; } }
+                else record[0] = was; }).get(); }
+            catch (Exception e) { if (e instanceof InterruptedException) Thread.currentThread().interrupt(); }
+            a.runOnUiThread(() -> { loading = false; if (a.isDestroyed()) return; snapshot = done; haSaved = saved;
+                if (record[0] != null) { config = record[0]; configStale = false; }
+                if (failed[0]) a.note(SetupPages.SAVE_FAILED);
+                if (a.on(-1, SettingsActivity.HOUSEHOLD)) LibraryPage.keepFocus(a, a::refresh); });
         });
     }
-    /** One clear doorbell (and the camera beside it) is chosen by itself; the household can change it. Motion never is. */
-    private void autoSelect() {
-        if (snapshot == null || snapshot.entities == null) return;
-        JSONObject config = config(); JSONArray decided = config.optJSONArray("decided"); boolean changed = false; String room = room();
+    /** One clear doorbell (and the camera beside it) is chosen by itself; the household can change it. Motion never is.
+     *  True when the record changed. */
+    static boolean autoSelect(JSONObject config, HaEntities.Snapshot snapshot, String room) {
+        if (snapshot == null || snapshot.entities == null) return false;
+        JSONArray decided = config.optJSONArray("decided"); boolean changed = false;
         for (String[] item : ITEMS) {
             String key = item[0]; if (!config.optString(key).isEmpty() || contains(decided, key) || !visible(key, room)) continue;
             HaEntities.Candidate only = HaEntities.choices(key, snapshot.entities, config.optString("door")).auto();
             if (only == null) continue;
             try { put(config, key, only.id, only.device); changed = true; } catch (Exception ignored) {}
         }
-        if (changed) try { new Vault(a).save("household", config); } catch (Exception e) { a.note(SetupPages.SAVE_FAILED); }
+        return changed;
     }
 
     /**
@@ -118,9 +175,13 @@ final class HouseholdPage {
     }
 
     void build() {
+        if (configStale) readConfig();
         if (snapshot == null) refresh();
         if (picking != null) { picker(); return; }
-        JSONObject config = config(); String room = room(); boolean saved = SetupPages.haSaved(a);
+        // Drawn at once from what is known (no encrypted-store read on the main thread): the record as last read, and
+        // whether Home Assistant is set up as last found (HubBuilder.known). Not known yet: neutral words, never a guess.
+        JSONObject config = config(); String room = room(); Boolean savedKnown = haSaved != null ? haSaved : a.knownYes(HubBuilder.HA);
+        boolean saved = savedKnown == null || savedKnown;
         String status = snapshot == null ? null : snapshot.status; List<HaEntities.Entity> entities = snapshot == null ? null : snapshot.entities;
         HaEntities.Choices doors = HaEntities.choices("door", entities, config.optString("door"));
         String door = config.optString("door").isEmpty() ? null : name(config, "door");
@@ -151,9 +212,10 @@ final class HouseholdPage {
         boolean alarms = config.optBoolean("alarms", true); List<String> found = HaEntities.alarms(entities);
         // Owner exception to SET-053: switching alarms off takes the adult PIN and a confirmation; switching them on never does.
         a.button(alarmRow(alarms, entities == null ? -1 : found.size()), () -> {
-            if (!alarms) { saveFlag("alarms", true); a.refresh(); return; }
+            if (!known()) return;   // a moment: the record is being read
+            if (!alarms) { saveFlag("alarms", true); return; }
             EditLock.ask(a, () -> new AlertDialog.Builder(a).setTitle("Switch alarms off on this TV?").setMessage("Smoke and carbon monoxide alarms will not appear on this TV. Home will show \"" + AlarmWatch.OFF_NOTICE + "\" until an adult switches them back on. Your detectors and their own alarms are not affected.")
-                .setPositiveButton("Switch off", (d, w) -> { saveFlag("alarms", false); a.refresh(); }).setNegativeButton("Keep them on", null).show());
+                .setPositiveButton("Switch off", (d, w) -> saveFlag("alarms", false)).setNegativeButton("Keep them on", null).show());
         });
         if (alarms && !found.isEmpty()) a.text(String.join(", ", found), 15);
         a.text(ALARM_LINE, 15);
@@ -165,7 +227,7 @@ final class HouseholdPage {
 
         a.section("Reminders");
         boolean reminders = config.optBoolean("reminders");
-        a.button("Reminders from Home Assistant: " + (reminders ? "on" : "off"), () -> { saveFlag("reminders", !reminders); a.refresh(); });
+        a.button("Reminders from Home Assistant: " + (known() ? reminders ? "on" : "off" : CHECKING), () -> { if (known()) saveFlag("reminders", !reminders); });
 
         a.section("Showing over other apps");
         boolean overlay = Settings.canDrawOverlays(a);
@@ -180,7 +242,13 @@ final class HouseholdPage {
 
         a.section("Start over");
         a.button("Forget these choices", () -> new AlertDialog.Builder(a).setTitle("Forget these choices?").setMessage("The doorbell, camera, calendar and Xbox choices on this TV are forgotten. Home Assistant itself is not changed.")
-            .setPositiveButton("Forget", (d, w) -> { try { a.stopService(new Intent(a, HouseholdService.class)); } catch (RuntimeException ignored) {} new Vault(a).forget("household"); HubBuilder.remember(a, HubBuilder.CALENDAR, 0); a.refresh(); }).setNegativeButton("Cancel", null).show());
+            .setPositiveButton("Forget", (d, w) -> { try { a.stopService(new Intent(a, HouseholdService.class)); } catch (RuntimeException ignored) {} forgetChoices(); }).setNegativeButton("Cancel", null).show());
+    }
+    /** The record forgotten on its own worker (after any save under way), then the page drawn again. */
+    private void forgetChoices() {
+        android.content.Context app = a.getApplicationContext();
+        saves.execute(() -> { new Vault(app).forget("household"); HubBuilder.remember(app, HubBuilder.CALENDAR, 0);
+            a.runOnUiThread(() -> { if (a.isDestroyed()) return; config = new JSONObject(); configStale = false; a.refresh(); }); });
     }
     /** "On — found 2 alarms in Home Assistant"; -1 while Home Assistant hasn't answered. */
     static String alarmRow(boolean on, int count) {
@@ -189,7 +257,7 @@ final class HouseholdPage {
         return count == 0 ? "On — no alarms found in Home Assistant yet" : "On — found " + count + (count == 1 ? " alarm" : " alarms") + " in Home Assistant";
     }
     private void row(JSONObject config, String key, String empty, String line) {
-        a.button(label(key) + ": " + current(config, key, empty), () -> open(key));
+        a.button(label(key) + ": " + (known() ? current(config, key, empty) : CHECKING), () -> { if (known()) open(key); });
         a.text(line, 15);
     }
 
@@ -296,14 +364,15 @@ final class HouseholdPage {
     /** Secondary words in a row: the row's own colour (light, or dark when focused), dimmed. */
     private static final class Dimmer extends CharacterStyle { @Override public void updateDrawState(TextPaint p) { p.setAlpha(170); } }
     private static boolean optional(String key) { return key.equals("motion") || key.equals("person"); }
+    /** Saved on the worker; the words, the remembered calendar answer and the way back to the page are as before. */
     private void pick(String key, HaEntities.Candidate c) {
-        try { JSONObject config = config(); put(config, key, c == null ? "" : c.id, c == null ? "" : c.device); new Vault(a).save("household", config); }
-        catch (Exception e) { a.note(SetupPages.SAVE_FAILED); return; }
-        if (key.equals("calendar")) HubBuilder.remember(a, HubBuilder.CALENDAR, c == null || c.id.isEmpty() ? 0 : 1);   // Smart Home's row, at once
-        if (c == null) a.note(label(key) + ": " + (optional(key) ? "off" : "none"));
-        else if (key.equals("motion") && !c.label.endsWith(" — person")) a.note("Saved. Movement also comes from cars, pets and passers-by, so a small notice may appear for them too.");
-        else a.note("Saved: " + c.label);
-        back();
+        change(config -> put(config, key, c == null ? "" : c.id, c == null ? "" : c.device), () -> {
+            if (key.equals("calendar")) HubBuilder.remember(a, HubBuilder.CALENDAR, c == null || c.id.isEmpty() ? 0 : 1);   // Smart Home's row, at once
+            if (c == null) a.note(label(key) + ": " + (optional(key) ? "off" : "none"));
+            else if (key.equals("motion") && !c.label.endsWith(" — person")) a.note("Saved. Movement also comes from cars, pets and passers-by, so a small notice may appear for them too.");
+            else a.note("Saved: " + c.label);
+            if (key.equals(picking)) back(); else if (a.on(-1, SettingsActivity.HOUSEHOLD)) a.refresh();
+        });
     }
     /** Advanced only: the item's technical name, with the same validation as before. */
     private void typeIt(String key) {
@@ -313,16 +382,16 @@ final class HouseholdPage {
         new AlertDialog.Builder(a).setTitle(title(key) + " (advanced)").setView(field).setNegativeButton("Cancel", null).setPositiveButton("Save", (d, w) -> {
             String v = field.getText().toString().trim();
             if (!HaEntities.valid(key, v)) { a.note("That name isn't one Home Assistant uses. Nothing was changed."); return; }
-            try { JSONObject config = config(); put(config, key, v, v.isEmpty() ? "" : HaEntities.pretty(v.substring(v.indexOf('.') + 1))); new Vault(a).save("household", config); }
-            catch (Exception e) { a.note(SetupPages.SAVE_FAILED); return; }
-            if (key.equals("calendar")) HubBuilder.remember(a, HubBuilder.CALENDAR, v.isEmpty() ? 0 : 1);
-            a.note(v.isEmpty() ? label(key) + ": none" : "Saved."); back();
+            change(config -> put(config, key, v, v.isEmpty() ? "" : HaEntities.pretty(v.substring(v.indexOf('.') + 1))), () -> {
+                if (key.equals("calendar")) HubBuilder.remember(a, HubBuilder.CALENDAR, v.isEmpty() ? 0 : 1);
+                a.note(v.isEmpty() ? label(key) + ": none" : "Saved."); if (key.equals(picking)) back(); else if (a.on(-1, SettingsActivity.HOUSEHOLD)) a.refresh(); });
         }).show();
     }
+    /** Saved on the worker, then the page drawn again in place (as before, the same words when it can't be saved). */
     private void saveFlag(String key, boolean on) {
-        try { JSONObject config = config(); config.put(key, on); new Vault(a).save("household", config);
+        change(config -> config.put(key, on), () -> {
             if (key.equals("alarms")) a.getSharedPreferences(HouseholdSettings.PREFS, 0).edit().putBoolean(AlarmWatch.SHOWN, on).apply();   // Home's notice reads this
-        } catch (Exception e) { a.note(SetupPages.SAVE_FAILED); }
+            if (a.on(-1, SettingsActivity.HOUSEHOLD)) a.refresh(); });
     }
     /** The household record keeps the ID HouseholdService reads, its plain name for display, and which items were decided. */
     static void put(JSONObject config, String key, String id, String name) throws Exception {

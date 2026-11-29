@@ -8,7 +8,8 @@ import java.util.List;
 /**
  * One poster tile in the library. Draws the title's own picture (centre-cropped into a 2:3 card) or, with no picture,
  * a calm title card: the cleaned name sized to fit (at most two lines inside the card, then an ellipsis: TileText) and
- * its year on a small line of its own, on a dark glass tint taken from the name, never a grey box. Episodes add their number and name in a band; Continue Watching adds a progress line.
+ * its year on a small line of its own, under a small "FILM" or "TV" at the top, on a dark glass tint taken from the name,
+ * never a grey box and never another title's picture (AGENTS rule 4). Episodes add their number and name in a band; Continue Watching adds a progress line.
  * An "All" tile is the same shape with a count. Focus lifts the tile a little and draws a clear white ring (not colour
  * alone); with Reduce motion the lift is immediate.
  */
@@ -16,7 +17,10 @@ final class PosterView extends View {
     LibraryCatalogue.Card card;String action="",actionDetail="";
     private Bitmap art;private boolean calm;
     private final Paint fill=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG),ring=new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final TextPaint ink=new TextPaint(Paint.ANTI_ALIAS_FLAG);
+    private final TextPaint ink=new TextPaint(Paint.ANTI_ALIAS_FLAG),kindInk=new TextPaint(Paint.ANTI_ALIAS_FLAG);
+    {kindInk.setLetterSpacing(.25f);kindInk.setColor(0xB3C3CEDD);}
+    /** The word at the top of a title's own card (no picture): what it is, never a guess at more. */
+    static String kind(LibraryCatalogue.Card c){return c.tv()?"TV":"FILM";}
     private final RectF box=new RectF();private final Path clip=new Path();
     private final float unit;
     private List<String> nameLines;private float nameSize;private int nameWidth=-1;
@@ -81,6 +85,10 @@ final class PosterView extends View {
         float y=box.centerY()-(textH+yearH)/2;
         for(int i=0;i<nameLines.size();i++)c.drawText(nameLines.get(i),box.centerX(),y+line*i+nameSize,ink);
         ink.setTextAlign(Paint.Align.LEFT);
+        // A title's own card says what it is at the top ("FILM", "TV"), so it reads as a cover, not as a missing picture.
+        if(card!=null){String kind=kind(card);TextPaint k=kindInk;k.setTextSize(15*unit);
+            float kw=k.measureText(kind),ky=box.top+34*unit;c.drawText(kind,box.centerX()-kw/2,ky,k);
+            fill.setColor(0x33FFFFFF);c.drawRect(box.centerX()-18*unit,ky+10*unit,box.centerX()+18*unit,ky+10*unit+Math.max(1,1.5f*unit),fill);}
         if(!year.isEmpty()){TextPaint p=new TextPaint(ink);p.setTypeface(Typeface.DEFAULT);p.setTextSize(20*unit);p.setColor(0xFFC3CEDD);
             String y2=TextUtils.ellipsize(year,p,inner,TextUtils.TruncateAt.END).toString();c.drawText(y2,box.centerX()-p.measureText(y2)/2,y+textH+20*unit,p);}
     }

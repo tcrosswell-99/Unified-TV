@@ -50,7 +50,12 @@ public class SettingsOffMainTest {
         new Vault(app).save("photos",new JSONObject().put("roots",new JSONArray().put("a").put("b")));
         Vault.mainThreadReads.set(0);OffMain.strict=true;
     }
-    @After public void stop(){OffMain.strict=false;Vault.testKey=null;Capabilities.forTests=null;app.getSharedPreferences("vault",0).edit().clear().commit();}
+    @After public void stop(){OffMain.strict=false;Vault.testKey=null;Capabilities.forTests=null;app.getSharedPreferences("vault",0).edit().clear().commit();
+        LibraryFolders.testStore=null;HouseholdPage.snapshotForTests=null;LibraryCollector.reset();LibraryIndex.browser=DlnaClient::browse;}
+    /** A read made the way the app makes it: on another thread, never the main one. */
+    private <T> T off(java.util.concurrent.Callable<T> work)throws Exception{java.util.concurrent.ExecutorService e=java.util.concurrent.Executors.newSingleThreadExecutor();
+        try{return e.submit(work).get(10,java.util.concurrent.TimeUnit.SECONDS);}finally{e.shutdownNow();}}
+    private static String focusedText(android.app.Activity a){View f=a.getWindow().getDecorView().findFocus();return f instanceof TextView?((TextView)f).getText().toString():String.valueOf(f);}
 
     @Test public void theCountSeesAReadOnTheMainThread()throws Exception{
         assertTrue(HubBuilder.homeAssistant(app));assertEquals("what Settings' root did on every drawing",1,Vault.mainThreadReads.get());
@@ -104,6 +109,68 @@ public class SettingsOffMainTest {
         try{FirstRunActivity f=c.get();idle();
             assertTrue(says(f.body,"Have films and TV on a home media server"));
         }finally{c.pause().stop().destroy();}
+        assertEquals("no encrypted-store read on the main thread",0,Vault.mainThreadReads.get());
+    }
+
+    // --- Review of 7c199be: the pages that still read the encrypted store on the main thread
+    /** Settings > Library &amp; Media with a media server set up: its rows draw from the last answer and are checked on a worker. */
+    @Test public void theMediaServersRowsReadNothingOnTheMainThread()throws Exception{
+        OffMain.strict=false;
+        LibraryFolders.testStore=new LibraryJourneyTest.MapStore();LibraryIndex.browser=new FakeServer().folder("0","v","Video");
+        LibraryFolders.save(app,FakeServer.source(),java.util.Collections.singletonList(new LibraryFolders.Folder("v","Video",null,false)));
+        LibraryCollector.reset();Vault.mainThreadReads.set(0);OffMain.strict=true;   // the folder record throws on the main thread now
+        try(ActivityController<SettingsActivity> c=Robolectric.buildActivity(SettingsActivity.class).setup()){SettingsActivity a=c.get();idle();
+            open(a,"Library & Media");
+            until("the media server's rows, once checked",()->says(root(a),"Synology Media Server · 1 folder in your library")&&find(root(a),"Rescan the folders now")!=null);
+            assertEquals("remembered as a plain number",Integer.valueOf(1),HubBuilder.known(prefs(),LibraryPage.FOLDERS));
+            a.back();idle();open(a,"Library & Media");
+            assertTrue("next time: drawn at once from the last answer",says(root(a),"Synology Media Server · 1 folder in your library"));
+        }
+        assertEquals("no encrypted-store read on the main thread",0,Vault.mainThreadReads.get());
+    }
+    /** Connections &amp; Devices: before the first check, only what the remembered answers say (Connectivity.unchecked). */
+    @Test public void connectionsBeforeTheirCheckReadNothingOnTheMainThread()throws Exception{
+        assertTrue("nothing known yet: nothing said",Connectivity.unchecked(app).isEmpty());
+        HubBuilder.remember(app,HubBuilder.MEDIA,0);HubBuilder.remember(app,HubBuilder.HA,1);
+        java.util.List<Connectivity.Row> rows=Connectivity.unchecked(app);
+        assertEquals(1,rows.size());assertEquals("Media server: not set up",Connectivity.line(rows.get(0)));
+        assertEquals("no encrypted-store read on the main thread",0,Vault.mainThreadReads.get());
+        new Vault(app).forget("ha");   // Home Assistant no longer set up (and nothing to reach on the network)
+        java.util.List<Connectivity.Row> checked=off(()->Connectivity.check(app));
+        assertEquals("the check remembers what it found",Integer.valueOf(0),HubBuilder.known(prefs(),HubBuilder.HA));
+        assertEquals(Integer.valueOf(0),HubBuilder.known(prefs(),HubBuilder.MEDIA));assertFalse(checked.isEmpty());
+        assertEquals("the next drawing says so at once",2,Connectivity.unchecked(app).size());
+        try(ActivityController<SettingsActivity> c=Robolectric.buildActivity(SettingsActivity.class).setup()){SettingsActivity a=c.get();idle();
+            open(a,"Connections & Devices");
+            until("the check's answers",()->says(root(a),"Internet: "));
+        }
+        assertEquals("no encrypted-store read on the main thread",0,Vault.mainThreadReads.get());
+    }
+    /**
+     * "Doorbell, alarms &amp; this TV": the household record is read and saved on a worker. The page draws at once (rows
+     * say "checking…" until the record is read, never "Not set up" by guess), a change is saved off the main thread with
+     * the same words, and focus stays on the row that was changed.
+     */
+    @Test public void theDoorbellPageReadsAndSavesOffTheMainThread()throws Exception{
+        new Vault(app).save("household",new JSONObject().put("alarms",false).put("reminders",true));Vault.mainThreadReads.set(0);
+        HouseholdPage.snapshotForTests=new HaEntities.Snapshot(HaStatus.AUTHORISED,new java.util.ArrayList<>(),false);
+        android.content.Intent i=new android.content.Intent(app,SettingsActivity.class).putExtra("category",SettingsActivity.NOTIFICATIONS).putExtra("task",SettingsActivity.HOUSEHOLD);
+        try(ActivityController<SettingsActivity> c=Robolectric.buildActivity(SettingsActivity.class,i).setup()){SettingsActivity a=c.get();
+            until("the record, once read",()->find(root(a),"Reminders from Home Assistant: on")!=null&&find(root(a),"Off on this TV")!=null);
+            assertFalse("Home Assistant is set up: no set-up button",says(root(a),"isn't set up on this TV yet"));
+            Button reminders=find(root(a),"Reminders from Home Assistant: on");reminders.requestFocus();reminders.performClick();
+            until("saved on the worker and drawn again",()->find(root(a),"Reminders from Home Assistant: off")!=null);
+            assertFalse(off(()->new Vault(app).read("household").optBoolean("reminders",true)));
+            assertTrue("focus stays on the row: "+focusedText(a),focusedText(a).startsWith("Reminders from Home Assistant: "));
+        }
+        assertEquals("no encrypted-store read on the main thread",0,Vault.mainThreadReads.get());
+    }
+    /** Your Films &amp; TV through a media account: the account record is read on a worker before the screen goes on. */
+    @Test public void theAccountLibraryReadsItsRecordOffTheMainThread()throws Exception{
+        try(ActivityController<LibraryActivity> c=Robolectric.buildActivity(LibraryActivity.class).setup()){LibraryActivity a=c.get();
+            until("no account: on to the folders library",()->{android.content.Intent n=Shadows.shadowOf(a).peekNextStartedActivity();return n!=null&&DlnaLibraryActivity.class.getName().equals(n.getComponent().getClassName());});
+            assertTrue(a.isFinishing());
+        }
         assertEquals("no encrypted-store read on the main thread",0,Vault.mainThreadReads.get());
     }
 }

@@ -108,12 +108,13 @@ public class LibraryJourneyTest {
             assertNull("no Kids folders left",store.saved.get(KidsPolicy.STORE));
         }
     }
-    // A slow first list says so (spinner and count), then the rows; "All" opens the whole row; search finds; OK plays.
+    // A slow first list says so (the rows' shape and one calm line, owner November 2026), then the rows; "All" opens the
+    // whole row; search finds; OK plays.
     @Test public void loadingThenRowsAllSearchAndPlay()throws Exception{
         saveLibrary(true);server.gate=new CountDownLatch(1);
         try(var c=Robolectric.buildActivity(DlnaLibraryActivity.class).setup()){DlnaLibraryActivity a=c.get();
-            until("the loading indicator",()->says(a,"Finding your films and TV"));
-            View spinner=a.getWindow().getDecorView().findViewWithTag("spinner");assertNotNull(spinner);assertTrue(spinner instanceof ProgressBar);assertTrue(spinner.isShown());
+            until("the first-look tiles and the calm line",()->a.finding()&&says(a,"Finding your films…"));
+            assertTrue("Back is in focus while nothing is found",a.getWindow().getDecorView().findFocus() instanceof Button);
             server.gate.countDown();
             // Titles show page by page as they are found (3 November 2026); the Kids folder is walked after Video.
             until("rows, Kids too",()->a.catalogue()!=null&&!all(a.getWindow().getDecorView(),PosterView.class).isEmpty()&&LibraryJourneyTest.says(a,"Kids"));
