@@ -205,6 +205,47 @@ final class Capabilities {
             try{f.overlays=android.provider.Settings.canDrawOverlays(c);}catch(RuntimeException ignored){}}
         return f;
     }
+
+    // --- Typing: which keyboard Android uses for a text field (owner's Sony, Android TV 10)
+    /**
+     * Google's TV remote service: it types from the phone's Google TV remote and draws no keyboard on the TV. On the
+     * owner's Sony it was the TV's default input method, so no on-screen keyboard appeared until a restart. The only
+     * input method treated this way: it is the one seen on a TV, and any other is taken to be a keyboard.
+     */
+    static final String PHONE_REMOTE_PACKAGE="com.google.android.tv.remote.service",PHONE_REMOTE_CLASS=PHONE_REMOTE_PACKAGE+".ImeBridgeService";
+    /** The notice, in "What this TV can do" and before a text field (Typing), and its one button. */
+    static final String PHONE_TYPING="This TV is set to type with the phone remote, so the on-screen keyboard may not appear.",CHOOSE_KEYBOARD="Choose the keyboard";
+    /** Pure: an input method's id ("package/.Class" or "package/package.Class") as "package/package.Class", or null. */
+    static String imeId(String id){
+        if(id==null)return null;int slash=id.indexOf('/');if(slash<=0||slash==id.length()-1)return null;
+        String pkg=id.substring(0,slash).trim(),cls=id.substring(slash+1).trim();
+        return pkg+"/"+(cls.startsWith(".")?pkg+cls:cls);
+    }
+    static boolean phoneRemote(String id){return (PHONE_REMOTE_PACKAGE+"/"+PHONE_REMOTE_CLASS).equals(imeId(id));}
+    /**
+     * Pure: the notice is shown when the TV's default input method is the phone-remote bridge and another input method
+     * (an on-screen keyboard, such as Gboard or the TV's own) is installed to choose instead. Never otherwise: with no
+     * other keyboard there is nothing to choose, and a TV typing with its own keyboard is left alone.
+     */
+    static boolean typingWithPhone(String defaultIme,Collection<String> installed){
+        if(!phoneRemote(defaultIme)||installed==null)return false;
+        for(String id:installed)if(imeId(id)!=null&&!phoneRemote(id))return true;
+        return false;
+    }
+    /**
+     * Read-only, on the TV (a settings value and the input method list: quick, any thread): whether to show the notice.
+     * Unified TV never changes the TV's keyboard; the household chooses it in the TV's own settings.
+     */
+    static boolean typingWithPhone(Context c){
+        try{
+            String now=android.provider.Settings.Secure.getString(c.getContentResolver(),android.provider.Settings.Secure.DEFAULT_INPUT_METHOD);
+            if(!phoneRemote(now))return false;
+            android.view.inputmethod.InputMethodManager imm=(android.view.inputmethod.InputMethodManager)c.getSystemService(Context.INPUT_METHOD_SERVICE);
+            if(imm==null)return false;
+            List<String> ids=new ArrayList<>();for(android.view.inputmethod.InputMethodInfo i:imm.getInputMethodList())ids.add(i.getId());
+            return typingWithPhone(now,ids);
+        }catch(RuntimeException e){return false;}
+    }
     private static boolean launchable(PackageManager pm,String pkg){
         try{return pm.getLeanbackLaunchIntentForPackage(pkg)!=null||pm.getLaunchIntentForPackage(pkg)!=null;}catch(RuntimeException e){return false;}
     }

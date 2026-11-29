@@ -42,10 +42,21 @@ final class MaterialScene {
     private static final Paint glassPaint=new Paint(3);private static final Path glassClip=new Path();private static final RectF screen=new RectF(0,0,1920,1080);
     /** Glass gradients by place: the body (top, bottom, opaque) and the top edge's highlight (left, top, right). */
     static final HomePaint.ShaderCache glassShaders=new HomePaint.ShaderCache(48);
-    private static Bitmap wallpaper;
+    private static volatile Bitmap wallpaper;
     /** Changes with each new wallpaper, so a neutral frame warmed from the one before is never kept. */
     private static int wallpaperGen;
-    static void wallpaper(Bitmap image){wallpaper=Bitmap.createScaledBitmap(image,160,90,true);wallpaperGen++;frost.remove("neutral");}
+    static void wallpaper(Bitmap image){wallpaperSmall(small(image));}
+    /** Pure, any thread: the neutral scene's picture at the frosted frame's size (Home makes it off the UI thread). */
+    static Bitmap small(Bitmap image){return Bitmap.createScaledBitmap(image,160,90,true);}
+    /**
+     * UI thread: the neutral scene's picture, already {@link #small}. The wallpaper version moves on, so the neutral frame
+     * is made again from it and a warm-up started before it arrived is not kept (Warm.keep).
+     */
+    static void wallpaperSmall(Bitmap small){wallpaper=small;wallpaperGen++;frost.remove("neutral");}
+    /** Whether the neutral scene's picture is known (it stays known when Home is hidden; only the frames are dropped). */
+    static boolean hasWallpaper(){return wallpaper!=null;}
+    /** The wallpaper's version (tests: the neutral frame follows the coast picture once it has arrived). */
+    static int wallpaperVersion(){return wallpaperGen;}
     /** A still frame of the app's own ambient mesh (spec 32), so glass and Settings carry the same light as Home. */
     static void mesh(Canvas c,float w,float h,String key){AmbientMesh.still(c,w,h,key);}
     private static Bitmap frosted(String key){

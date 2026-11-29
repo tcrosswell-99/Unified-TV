@@ -333,6 +333,24 @@ Leave Home on screen for the first run, then repeat while moving along the dock,
 
 **Expected:** one line every 15 seconds (`PSS … MB  native …  java …  graphics …  CPU …%  frames … janky …%  TV free … MB  pressure …`), then a summary. The target for Home left alone on the 2 GB TCL is a few per cent of CPU (not yet measured on the TV): the background's drift is the only thing still drawing, and it rests after ten minutes without a key. Paste the summary into your report. Settings > Updates & About > Advanced > Owner diagnostics also says, under **Home background**, whether the light was moving and at how many frames a second, and shows the TV's own animation scales.
 
+## Speed check (start-up and moving along the dock)
+
+`preview/tools/speed_check.py` times how quickly Unified TV's Home starts and how smoothly focus moves, from the PC. It needs only Python (no `tools/requirements.txt`) and the `adb` from the PC setup above. It is read-only: it stops and starts **only** the Unified TV build it measures, presses the remote's Home key for the warm starts, and reads Android's own frame and memory counters. It never changes a TV setting, never stops or opens another app, and never prints the TV's address or serial number. If it had to connect to the TV itself, it disconnects at the end; otherwise the connection is left as it was. **Not tested on a television yet.**
+
+```powershell
+$env:Path = "$HOME\platform-tools;$env:Path"
+$tv = "<the TV's address>:5555"
+python preview\tools\speed_check.py --device $tv
+```
+
+It measures the review build (`io.unifiedtv.launcher.devicecheck`, installed as in [Review build of the launcher](#review-build-of-the-launcher-safe-beside-everything-else)); add `--package io.unifiedtv.preview` to measure the preview instead.
+
+1. **Cold starts:** three times, Unified TV is stopped and started again. The TV shows Home each time.
+2. **Warm starts:** three times, the TV's own Home screen appears for a moment, then Unified TV again. (If Unified TV is your TV's Home, the warm starts are skipped and the table says why.)
+3. **Moving along the dock:** when the PC says so, press Enter on the PC, then press Right along the dock on the remote, again and again or held, for 10 seconds, until the PC says **Done**.
+
+**Expected:** a short table (cold start and warm start in milliseconds, frames drawn and janky frames as a percentage, the 50th, 90th and 99th percentile frame times, and memory), then one line starting `SPEED tv=…`. Paste that line back. Run it once on each TV, ideally just after the TV wakes from standby.
+
 ## Optional clean-up on the TV (only when you choose to try it)
 
 **Not tested on a real TV yet.** Read [INSTALLATION_AND_RECOVERY.md](INSTALLATION_AND_RECOVERY.md#optional-clean-up-on-the-tv-itself-android-preview-and-launcher) first. It needs network debugging (ADB on port 5555) switched on, as you already have it for the PC. Before you start, take photos of the TV's Home, Settings > Apps, and a working HDMI input with sound, so you have a baseline.

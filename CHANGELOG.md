@@ -23,8 +23,11 @@ Nothing in a release has been tested on a television unless the entry says so. P
   - Settings is split into page files, and unused code is removed.
 
   **Not tested** on a television.
+- **Start-up and typing (Android):** Home appears at once from standby, on its calm background, and the coast picture fades in when ready (at once with Reduce motion). When the TV types with the phone remote (as on the owner's Sony), What this TV can do and the PIN and setup text boxes say so, with **Choose the keyboard**; the setting is never changed. **Not tested on a television.**
 
 ### Added
+
+- **Speed check from a PC:** `preview/tools/speed_check.py` times Home's cold and warm starts, frames while moving along the dock, and memory. Read-only. **Not tested** on a television.
 
 - **ITVX and Freeview Play on the dock:** names and white marks, listed with streaming apps, and "open ITVX" by voice; apps with only a phone launcher (like ITV's phone build) open from the dock, Apps and voice. **Not tested** on a television.
 

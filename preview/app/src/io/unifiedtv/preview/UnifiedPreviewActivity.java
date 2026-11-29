@@ -7,7 +7,6 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -150,6 +149,11 @@ public final class UnifiedPreviewActivity extends Activity {
         if (surface != null) surface.close();
         super.onDestroy();
     }
+
+    /** The neutral scene's bundled picture (decoded off the main thread: Preview.reloadCoast). */
+    static final String COAST = "unified-preview-coast.png";
+    /** Tests only: runs on the thread that decodes the coast picture, just before it does (null: nothing). */
+    static volatile java.util.function.Consumer<Thread> coastDecodeForTests;
 
     private static final class Item {
         final String id, name, pkg;
@@ -425,17 +429,42 @@ public final class UnifiedPreviewActivity extends Activity {
         void trim(boolean hidden) {
             if (layer != null) layer.trim(hidden);
             backdrops.trim(hidden ? null : scene);
-            // The neutral scene's picture (1672 x 941, about 6 MB decoded) is drawn only for the neutral scene: hidden Home
-            // lets it go, and refresh() reads it again off the main thread (the illustrated gradient stands in meanwhile).
-            if (hidden) { posterArt.clear(); tileLayouts.clear(); postersAt = 0; coast = null; }
+            // The neutral scene's picture (1672 x 941: about 6 MB decoded, 3 MB on a 2 GB TV) is drawn only for the neutral
+            // scene: hidden Home lets it go, and refresh() reads it again off the main thread (the calm fallback meanwhile).
+            if (hidden) { posterArt.clear(); tileLayouts.clear(); postersAt = 0; coast = null; coastAt = 0; }
         }
-        private boolean coastLoading;
+        /**
+         * Start-up from standby (owner-approved, rule 5): the neutral scene's picture is never decoded on the main thread.
+         * Home's first frame is drawn at once on the calm fallback (the illustrated gradient used whenever there is no
+         * picture: never an unrelated image), the picture is decoded on the shelf worker at the screen's size (Images; 16
+         * bits a pixel on a 2 GB TV, MemoryBudget) and then fades in over the scene's crossfade time (none with Reduce
+         * motion). The glass's neutral frame is made again from it (MaterialScene's wallpaper version).
+         */
+        private boolean coastLoading, closed;
+        /** When the picture arrived, for its fade-in (0: shown fully). */
+        private long coastAt;
         private void reloadCoast() {
             if (coast != null || coastLoading) return;
             coastLoading = true;
-            try { shelfWorker.execute(() -> { Bitmap b = null;
-                try (InputStream in = activity.getAssets().open("unified-preview-coast.png")) { b = BitmapFactory.decodeStream(in); } catch (Exception ignored) { }
-                Bitmap loaded = b; handler.post(() -> { coastLoading = false; if (loaded != null && coast == null) { coast = loaded; MaterialScene.wallpaper(loaded); warm(); invalidate(); } }); });
+            android.util.DisplayMetrics dm = activity.getResources().getDisplayMetrics();
+            int sw = Math.max(dm.widthPixels, dm.heightPixels), sh = Math.min(dm.widthPixels, dm.heightPixels);
+            if (sw <= 0 || sh <= 0) { sw = W; sh = H; }
+            final int w = sw, h = sh; final boolean low = MemoryBudget.get(activity).opaque565(), small = !MaterialScene.hasWallpaper();
+            final android.content.res.AssetManager assets = activity.getAssets();
+            try { shelfWorker.execute(() -> { Bitmap b = null, thumb = null;
+                java.util.function.Consumer<Thread> watch = coastDecodeForTests; if (watch != null) watch.accept(Thread.currentThread());
+                try (InputStream in = assets.open(COAST)) { b = Images.decode(Streams.read(in), w, h, low, true); if (b != null && small) thumb = MaterialScene.small(b); }
+                catch (Exception | OutOfMemoryError ignored) { /* the calm fallback stays: it is the safe offline picture */ }
+                Bitmap loaded = b, scaled = thumb;
+                handler.post(() -> {
+                    coastLoading = false;
+                    if (closed) { if (loaded != null) loaded.recycle(); return; }
+                    if (loaded != null && coast == null) {
+                        coast = loaded; coastAt = fadeMs() == 0 ? 0 : SystemClock.uptimeMillis();
+                        if (scaled != null && !MaterialScene.hasWallpaper()) MaterialScene.wallpaperSmall(scaled);
+                    }
+                    warm(); invalidate();   // the neutral frame, now from the picture (or from the mesh if it couldn't be read)
+                }); });
             } catch (java.util.concurrent.RejectedExecutionException e) { coastLoading = false; }
         }
         /**
@@ -465,31 +494,43 @@ public final class UnifiedPreviewActivity extends Activity {
             setFocusable(true);
             setFocusableInTouchMode(true);
             snapshot();
+            // First, so the picture decodes on the shelf worker while the dock is read here; the first frame never waits.
+            reloadCoast();
             scanInstalled();
             loadDock();
             household(); utilities();
             handler.postDelayed(clockTick, toNextMinute());
-            try (InputStream in = a.getAssets().open("unified-preview-coast.png")) {
-                BitmapFactory.Options opt = new BitmapFactory.Options();
-                opt.inSampleSize = 1;
-                coast = BitmapFactory.decodeStream(in, null, opt);
-                MaterialScene.wallpaper(coast);
-            } catch (Exception ignored) { /* Original illustrated gradient is the safe offline fallback. */ }
             int saved = prefs.getInt("focus", 0);
             focusFrom(saved);
             if(index>=0&&!blank){scene=dock.get(index).id;sceneTitle=dock.get(index).name;}
             MaterialScene.scene(this,lightKey(scene));prefs.edit().putString("scene",lightKey(scene)).apply();
-            warm();   // after the coast picture: the neutral frame is made from it
+            warm();   // the dock's frames now; the neutral one once the coast picture has arrived (reloadCoast)
+            builtFrom = LaunchableApps.kept(activity); builtDock = prefs.getString("dock", null); builtProfile = Profiles.current(prefs); fresh = true;
             offerOnce();
             setContentDescription("Unified TV Home. Left and Right choose apps. Up reaches the utilities and Settings. Down reveals your films and TV. Hold OK to edit.");
         }
 
+        /**
+         * Start-up (rule 5): Android resumes Home straight after creating it, before its first frame. That first refresh
+         * would read every launchable app, fetch the dock's icons and banners and queue the same frame warm-up a second
+         * time, all for what the constructor has just read. It is skipped only while nothing can have changed: no pause
+         * since, the same kept list of apps (LaunchableApps), the same saved dock and the same profile. Every later return
+         * to Home reads everything again, as before.
+         */
+        private boolean fresh; private LaunchableApps.Snapshot builtFrom; private String builtDock, builtProfile;
+        private boolean justBuilt() {
+            return fresh && builtFrom != null && builtFrom == LaunchableApps.kept(activity)
+                    && java.util.Objects.equals(builtDock, prefs.getString("dock", null)) && java.util.Objects.equals(builtProfile, Profiles.current(prefs));
+        }
         void refresh() {
             snapshot();
             handler.removeCallbacks(clockTick);handler.postDelayed(clockTick,toNextMinute());reloadCoast();
             fixtureFetched=0;fixture();
             if(moving)goBack();
-            installed.clear();dock.clear();scanInstalled();loadDock();household();utilities();warm();
+            boolean again=!justBuilt();fresh=false;
+            if(again){installed.clear();dock.clear();scanInstalled();loadDock();}
+            household();utilities();
+            if(again)warm();
             focusFrom(prefs.getInt("focus",0));
             if(!shelf){scene=index<0||blank?"neutral":dock.get(index).id;sceneTitle=blank?DockLabels.ADD_LABEL:index<0?"":dock.get(index).name;titleHidden=false;titleAt=0;}
             aim(scene,false);
@@ -556,6 +597,7 @@ public final class UnifiedPreviewActivity extends Activity {
         }
         String currentScene() { return scene; }
         void pause() {
+            fresh = false;   // the next return to Home reads everything again
             LibraryCollector.get(activity).unlisten(libraryJob); handler.removeCallbacks(backdropLater); handler.removeCallbacks(libraryJob);
             if (layer != null) layer.pause();
             handler.removeCallbacks(clockTick);handler.removeCallbacks(commitFocus);handler.removeCallbacks(airPlayCheck);
@@ -568,6 +610,7 @@ public final class UnifiedPreviewActivity extends Activity {
             save.apply();
         }
         void close() {
+            closed = true;
             fixtureWorker.shutdownNow();shelfWorker.shutdownNow();LibraryCollector.get(activity).unlisten(libraryJob);
             handler.removeCallbacksAndMessages(null);
             handler.removeCallbacks(hold);
@@ -674,7 +717,10 @@ public final class UnifiedPreviewActivity extends Activity {
          * scene. A focus move then never renders a mesh or a blur on the UI thread. Only what is missing is made.
          */
         private void warm() {
-            List<String> frosts = new ArrayList<>(); frosts.add("neutral"); for (Item x : dock) frosts.add(lightKey(x.id));
+            List<String> frosts = new ArrayList<>();
+            // The neutral frame is made from the coast picture: while that is still decoding, it waits for it (reloadCoast).
+            if (!coastLoading || MaterialScene.hasWallpaper()) frosts.add("neutral");
+            for (Item x : dock) frosts.add(lightKey(x.id));
             MaterialScene.Warm frost = MaterialScene.warm(frosts);
             List<String> stills = new ArrayList<>();
             if (light()) for (Item x : dock) { String k = lightKey(x.id); if (!stills.contains(k) && !backdrops.hasApp(k)) stills.add(k); }
@@ -1023,7 +1069,7 @@ public final class UnifiedPreviewActivity extends Activity {
         private void drawScene(Canvas c, String key, int alpha, float drift, long now) {
             Bitmap b = key.equals("neutral") ? null : key.startsWith("poster:") ? backdrops.get(key) : backdrops.app(lightKey(key));
             if (b == null) {
-                drawNeutral(c, alpha);
+                drawNeutral(c, alpha, now);
                 // Spec 4.6 source order, last step: the neutral scene, dimmed, while the title itself stays named on screen.
                 if (key.startsWith("poster:")) { paint.setShader(null); paint.setColor(0x66060a12); paint.setAlpha(alpha * 0x66 / 255); c.drawRect(0, 0, W, H, paint); paint.setAlpha(255); }
                 return;
@@ -1044,13 +1090,29 @@ public final class UnifiedPreviewActivity extends Activity {
             hp.text(c, sceneTitle.length() > 60 ? sceneTitle.substring(0, 57) + "…" : sceneTitle, 960, y, 48, (alpha << 24) | (WHITE & 0xFFFFFF), false, Paint.Align.CENTER);
         }
 
-        private void drawNeutral(Canvas c, int alpha) {
-            if (coast != null) {
+        /** The coast picture's share of the neutral scene: 1 once it has faded in (at once with Reduce motion), 0 without it. */
+        private float coastShown(long now) {
+            if (coast == null) return 0;
+            long fade = fadeMs();
+            if (coastAt == 0 || fade == 0 || now - coastAt >= fade) { coastAt = 0; return 1; }
+            float t = Math.max(0, (now - coastAt) / (float) fade); return t * t * (3 - 2 * t);
+        }
+        private void drawNeutral(Canvas c, int alpha, long now) {
+            float shown = coastShown(now);
+            if (shown >= 1) {
                 paint.setShader(null); paint.setColor(Color.WHITE); paint.setAlpha(alpha);
                 c.drawBitmap(coast, null, SCREEN, paint);
                 paint.setAlpha(255);
                 return;
             }
+            drawFallback(c, alpha);
+            if (coast == null) return;
+            // The picture has just arrived: it fades in over the calm fallback.
+            if (shown > 0) { paint.setShader(null); paint.setColor(Color.WHITE); paint.setAlpha(Math.round(alpha * shown)); c.drawBitmap(coast, null, SCREEN, paint); paint.setAlpha(255); }
+            postInvalidateDelayed(16);
+        }
+        /** The calm fallback: the original illustrated gradient, drawn whenever the coast picture isn't there (yet). */
+        private void drawFallback(Canvas c, int alpha) {
             gradient(c, 0xFF788DA7, 0xFFD4ACA1, 0xFF384C61, alpha);
             paint.setShader(null);
             paint.setColor(0x907991A5);

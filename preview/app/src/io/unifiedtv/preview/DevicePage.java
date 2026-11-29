@@ -20,6 +20,8 @@ final class DevicePage {
     DevicePage(SettingsActivity a){this.a=a;}
     /** This visit's reading of the TV (null until the worker has read it); a new visit reads it again. */
     private List<Capabilities.Capability> read;private boolean reading;
+    /** This visit's reading of the keyboard (Capabilities.typingWithPhone), made with the features. */
+    private volatile boolean phoneTyping;
     /** Called on every render: leaving What this TV can do forgets this visit's reading. */
     void showing(String task){if(!SettingsActivity.CAPABILITIES.equals(task))read=null;}
 
@@ -33,10 +35,13 @@ final class DevicePage {
         List<Capabilities.Capability> all=read;
         if(all==null){
             if(!reading){reading=true;android.content.Context app=a.getApplicationContext();
-                a.offMain(()->Capabilities.read(app),r->{reading=false;read=r;if(a.on(-1,SettingsActivity.CAPABILITIES))a.show(a.overlay().category());},
+                a.offMain(()->{phoneTyping=Capabilities.typingWithPhone(app);return Capabilities.read(app);},r->{reading=false;read=r;if(a.on(-1,SettingsActivity.CAPABILITIES))a.show(a.overlay().category());},
                     ()->{reading=false;if(a.on(-1,SettingsActivity.CAPABILITIES))a.text("Couldn't read this TV just now. Open this page again to try once more.",15);});}
             return;
         }
+        // The owner's Sony: typing went to the phone remote, so no keyboard appeared. Said first, with the TV's own setting.
+        if(phoneTyping){a.section("Typing");a.text(Capabilities.PHONE_TYPING,16);a.button(Capabilities.CHOOSE_KEYBOARD,()->Typing.choose(a));
+            a.text("Unified TV doesn't change it: choose the on-screen keyboard in the TV's own settings.",15);}
         for(Capabilities.State s:Capabilities.ORDER){
             List<Capabilities.Capability> here=Capabilities.in(all,s);if(here.isEmpty())continue;
             a.section(s.words);

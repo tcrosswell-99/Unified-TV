@@ -205,7 +205,7 @@ final class SetupPages {
     }
     private void typeAddress() {
         EditText f = field("homeassistant.local:8123", false);
-        new AlertDialog.Builder(a).setTitle("Home Assistant address").setMessage("As you'd type it in a browser.").setView(f).setNegativeButton("Cancel", null)
+        Typing.show(a, new AlertDialog.Builder(a).setTitle("Home Assistant address").setMessage("As you'd type it in a browser.").setView(f).setNegativeButton("Cancel", null)
             .setPositiveButton("Save", (d, w) -> {
                 String base = PhoneFlows.haBase(f.getText().toString());
                 if (base == null) { a.note("That address doesn't look right. Nothing was changed."); return; }
@@ -225,7 +225,7 @@ final class SetupPages {
                         haChecked = null; haRecord = null; a.note("Address saved."); a.refresh();
                     });
                 });
-            }).show();
+            }));
     }
     /** The saved address is read off the main thread first; the dialog opens as soon as it is read. */
     private void typeToken() {
@@ -236,7 +236,7 @@ final class SetupPages {
         String base = !saved.isEmpty() ? saved : LocalDiscovery.haFound != null && !LocalDiscovery.haFound.isEmpty() ? LocalDiscovery.haFound.get(0).base : null;
         if (base == null) { a.note("Set the address first, or use phone setup."); return; }
         EditText f = field("Long-lived access token", true);
-        new AlertDialog.Builder(a).setTitle("Paste a token").setMessage("Create a long-lived access token in your Home Assistant profile, under Security.").setView(f).setNegativeButton("Cancel", null)
+        Typing.show(a, new AlertDialog.Builder(a).setTitle("Paste a token").setMessage("Create a long-lived access token in your Home Assistant profile, under Security.").setView(f).setNegativeButton("Cancel", null)
             .setPositiveButton("Check and save", (d, w) -> {
                 String token = f.getText().toString().replaceAll("\\s", ""); f.setText("");
                 if (!token.matches("[A-Za-z0-9._-]{20,4096}")) { a.note("That doesn't look like a Home Assistant token. Nothing was saved."); return; }
@@ -247,7 +247,7 @@ final class SetupPages {
                     else words = status == 401 || status == 403 ? "Home Assistant didn't accept that token. Nothing was saved." : "Home Assistant couldn't be reached. Nothing was saved.";
                     String w2 = words; a.runOnUiThread(() -> { haChecked = null; haRecord = null; a.note(w2); a.refresh(); });
                 }); });
-            }).show();
+            }));
     }
 
     // ------------------------------------------------------------------ Phone setup
@@ -369,9 +369,9 @@ final class SetupPages {
     private void calendarTeam() {
         Fixtures.Team t = FixtureFeed.team(a); boolean listed = t != null && t.listed();
         EditText f = field("Your team's name, as you'd like it shown", false); if (t != null) f.setText(t.displayName);
-        new AlertDialog.Builder(a).setTitle("Your team, from your calendar").setMessage("Used with the fixtures calendar chosen in Doorbell, alarms & this TV, instead of TheSportsDB.").setView(f).setPositiveButton("Save", (d, w) -> { String name = f.getText().toString().trim();
+        Typing.show(a, new AlertDialog.Builder(a).setTitle("Your team, from your calendar").setMessage("Used with the fixtures calendar chosen in Doorbell, alarms & this TV, instead of TheSportsDB.").setView(f).setPositiveButton("Save", (d, w) -> { String name = f.getText().toString().trim();
             FixtureFeed.saveTeam(a, name.isEmpty() ? null : new Fixtures.Team("calendar", name, "", t == null ? Fixtures.COLOURS[0] : t.primary, t == null ? Fixtures.COLOURS[1] : t.secondary, Fixtures.Sport.FOOTBALL, t == null || listed ? null : t.aliases)); a.refresh(); })
-            .setNegativeButton("Cancel", null).show();
+            .setNegativeButton("Cancel", null));
     }
     private void badgeColours(Fixtures.Team t) {
         new AlertDialog.Builder(a).setTitle("Badge: main colour").setItems(Fixtures.COLOUR_NAMES, (d, x) -> new AlertDialog.Builder(a).setTitle("Badge: second colour").setItems(Fixtures.COLOUR_NAMES, (d2, y) -> {
@@ -379,8 +379,8 @@ final class SetupPages {
     }
     private void aliases(Fixtures.Team t) {
         EditText f = field("Other names, separated by commas", false); f.setText(String.join(", ", t.aliases));
-        new AlertDialog.Builder(a).setTitle("Other names in the calendar").setView(f).setPositiveButton("Save", (d, w) -> { List<String> names = new ArrayList<>(); for (String x : f.getText().toString().split(",")) if (!x.trim().isEmpty()) names.add(x.trim());
-            FixtureFeed.saveTeam(a, t.with(t.primary, t.secondary, names)); a.refresh(); }).setNegativeButton("Cancel", null).show();
+        Typing.show(a, new AlertDialog.Builder(a).setTitle("Other names in the calendar").setView(f).setPositiveButton("Save", (d, w) -> { List<String> names = new ArrayList<>(); for (String x : f.getText().toString().split(",")) if (!x.trim().isEmpty()) names.add(x.trim());
+            FixtureFeed.saveTeam(a, t.with(t.primary, t.secondary, names)); a.refresh(); }).setNegativeButton("Cancel", null));
     }
 
     // ------------------------------------------------------------------ Team picker (a task in the sheet)
@@ -473,8 +473,8 @@ final class SetupPages {
     }
     private void search() {
         EditText f = field("A few letters, for example spurs or hearts", false); if (teamQuery != null) f.setText(teamQuery);
-        new AlertDialog.Builder(a).setTitle("Search for your team").setView(f).setNegativeButton("Cancel", null)
-            .setPositiveButton("Search", (d, w) -> { String q = f.getText().toString().trim(); teamQuery = q.isEmpty() ? null : q; teamAnswer = null; teamAsked = null; a.redraw(); }).show();
+        Typing.show(a, new AlertDialog.Builder(a).setTitle("Search for your team").setView(f).setNegativeButton("Cancel", null)
+            .setPositiveButton("Search", (d, w) -> { String q = f.getText().toString().trim(); teamQuery = q.isEmpty() ? null : q; teamAnswer = null; teamAsked = null; a.redraw(); }));
     }
     /** Only when pressed: the typed name to TheSportsDB (searchteams; the free key matches full names only). */
     private void ask() {
