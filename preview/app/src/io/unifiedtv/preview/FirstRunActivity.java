@@ -204,7 +204,7 @@ public final class FirstRunActivity extends GlassScreen {
     static final String SKIPPED="skipped — set up any time in Settings";
     /** The apps on Home now, by the names Home shows, in Home's order (as Apps shows them). */
     private List<String> onHome(){
-        String room=prefs.getString("room",Build.MANUFACTURER.toLowerCase(Locale.ROOT).contains("sony")?"sony":"tcl");
+        String room=HouseholdSettings.room(prefs);
         List<String> out=new ArrayList<>();
         for(String id:DockPolicy.visible(HouseholdSettings.dock(this,room),DockCapacity.get(prefs,Profiles.current(prefs))))out.add(DockCapacity.name(this,id));
         return out;

@@ -150,7 +150,7 @@ final class PhoneSetup {
     static String clientName(Context c) {
         String when = ZonedDateTime.now().format(DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm", Locale.UK));
         if (c == null) return "Unified TV · " + when;
-        String room = c.getSharedPreferences(HouseholdSettings.PREFS, 0).getString("room", android.os.Build.MANUFACTURER.toLowerCase(Locale.ROOT).contains("sony") ? "sony" : "tcl");
+        String room = HouseholdSettings.room(c.getSharedPreferences(HouseholdSettings.PREFS, 0));
         return "Unified TV on the " + HaEntities.roomName(room) + " · " + when;
     }
 

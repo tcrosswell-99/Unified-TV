@@ -8,6 +8,22 @@ Nothing in a release has been tested on a television unless the entry says so. P
 
 ## [Unreleased]
 
+### Changed
+
+- **Efficiency pass (no change to what you see or press):**
+  - Home loads icons only for dock tiles, prepares the dock's blurred scenes in the background, keeps 10 on low-memory TVs (was 6), and stops making new drawing objects on every frame.
+  - The highlighted scene is saved when you leave Home, not on every press.
+  - One shared list of installed apps, refreshed when apps change, replaces about 12 separate scans.
+  - Apps loads in the background and only redraws the edited tile.
+  - Settings shows remembered answers at once and checks saved keys off the main thread.
+  - The keystore handle is looked up once.
+  - One shared set of background workers (fixes a worker that was never stopped).
+  - One bounded download reader.
+  - The gallery opens each picture once and decodes it at screen size.
+  - Settings is split into page files, and unused code is removed.
+
+  **Not tested** on a television.
+
 ### Added
 
 - **ITVX and Freeview Play on the dock:** names and white marks, listed with streaming apps, and "open ITVX" by voice; apps with only a phone launcher (like ITV's phone build) open from the dock, Apps and voice. **Not tested** on a television.

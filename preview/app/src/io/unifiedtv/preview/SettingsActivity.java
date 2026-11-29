@@ -603,13 +603,11 @@ public final class SettingsActivity extends Screen {
     }
 
     // --- SET-021 apps on Home that are no longer installed
-    private String room(){return prefs.getString("room",Build.MANUFACTURER.toLowerCase(Locale.ROOT).contains("sony")?"sony":"tcl");}
+    private String room(){return HouseholdSettings.room(prefs);}
     /** {package: label} of every app with a TV or phone launcher entry (Unified TV itself left out). */
     private Map<String,String> launchable(){
-        Map<String,String> out=new HashMap<>();android.content.pm.PackageManager pm=getPackageManager();
-        for(String category:new String[]{Intent.CATEGORY_LEANBACK_LAUNCHER,Intent.CATEGORY_LAUNCHER})
-            try{for(android.content.pm.ResolveInfo r:pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(category),0))
-                if(r.activityInfo!=null&&!r.activityInfo.packageName.equals(getPackageName()))out.put(r.activityInfo.packageName,String.valueOf(r.loadLabel(pm)));}catch(RuntimeException ignored){}
+        Map<String,String> out=new HashMap<>();
+        for(LaunchableApps.App a:LaunchableApps.get(this).all)if(!a.pkg.equals(getPackageName()))out.put(a.pkg,a.label);
         return out;
     }
     private void dockRepair(){

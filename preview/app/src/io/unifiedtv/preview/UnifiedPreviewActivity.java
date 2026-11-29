@@ -395,7 +395,7 @@ public final class UnifiedPreviewActivity extends Activity {
         private void snapshot() {
             highContrast = prefs.getBoolean("highContrast", false); lightweight = prefs.getBoolean("lightweight", false);
             reduceMotion = prefs.getBoolean("reduceMotion", false); opaque = prefs.getBoolean("opaque", false);
-            oled = "sony".equals(prefs.getString("room", Build.MANUFACTURER.toLowerCase(Locale.ROOT).contains("sony") ? "sony" : "tcl"));
+            oled = "sony".equals(HouseholdSettings.room(prefs));
             textScale = Accessibility.scale(prefs); snapGen++;
         }
         private boolean calm() { return reduceMotion; }
@@ -578,24 +578,14 @@ public final class UnifiedPreviewActivity extends Activity {
         }
 
         private void scanInstalled() {
-            PackageManager pm = activity.getPackageManager();
-            List<ResolveInfo> all = new ArrayList<>();
-            for (String category : new String[] {Intent.CATEGORY_LEANBACK_LAUNCHER, Intent.CATEGORY_LAUNCHER}) {
-                Intent q = new Intent(Intent.ACTION_MAIN);
-                q.addCategory(category);
-                try { all.addAll(pm.queryIntentActivities(q, 0)); } catch (RuntimeException ignored) {}
-            }
+            // One shared read of the TV's launchers (LaunchableApps: TV entries first, then phone ones).
             Set<String> seen = new HashSet<>(); String air = null;
-            for (ResolveInfo ri : all) {
-                if (ri.activityInfo == null) continue;
-                String pkg = ri.activityInfo.packageName;
+            for (LaunchableApps.App a : LaunchableApps.get(activity).all) {
+                String pkg = a.pkg, label = a.label;
                 boolean listed = !pkg.equals(activity.getPackageName()) && seen.add(pkg);
                 // AirPin LITE by its own name, from every entry in AirPlayReceiver.installed's order (an entry the dock skips too).
-                if (!listed) { if (air == null) try { if (AirPlayReceiver.isAirPin(String.valueOf(ri.loadLabel(pm)))) air = pkg; } catch (Exception ignored) {} continue; }
-                String label;
-                try { label = String.valueOf(ri.loadLabel(pm)); }
-                catch (Exception e) { continue; }
                 if (air == null && AirPlayReceiver.isAirPin(label)) air = pkg;
+                if (!listed) continue;
                 label = DockLabels.shown(pkg, label);   // ITVX and Freeview Play by their service names
                 // A1: no icon here. Every return to Home scans every launchable app; only the dock's few tiles need one (icon()).
                 installed.add(new Item(pkg, label, pkg, 0xFF323E53, 0xFF161D2D, null));
@@ -664,7 +654,7 @@ public final class UnifiedPreviewActivity extends Activity {
         }
 
         private void loadDock() {
-            String room = prefs.getString("room",Build.MANUFACTURER.toLowerCase(Locale.ROOT).contains("sony")?"sony":"tcl");
+            String room = HouseholdSettings.room(prefs);
             // Never edited: suggestions from the apps on this TV (SET-011). Edited: exactly the household's list.
             String saved=prefs.contains("dock")?prefs.getString("dock",""):null;List<String> suggested=new ArrayList<>();
             if(saved==null){Set<String> pkgs=new HashSet<>();for(Item x:installed)if(x.pkg!=null)pkgs.add(x.pkg);suggested=DockPolicy.suggest(room,pkgs,!LiveTvProtection.livePackage(activity).isEmpty());}
