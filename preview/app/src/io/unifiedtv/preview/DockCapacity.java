@@ -124,7 +124,7 @@ final class DockCapacity {
         freeze(p,p.edit()).putString("dock",String.join(",",without(dock,leaving))).putString(key(profile),String.valueOf(SIX)).putInt(SCHEMA_KEY,SCHEMA).apply();
         return true;
     }
-    private static String room(SharedPreferences p){return p.getString("room",android.os.Build.MANUFACTURER.toLowerCase(Locale.ROOT).contains("sony")?"sony":"tcl");}
+    private static String room(SharedPreferences p){return HouseholdSettings.room(p);}
     /** Whether YouTube's own app is installed (SmartTube is then named SmartTube: DockLabels). */
     static boolean youtube(Context c){
         android.content.pm.PackageManager pm=c.getPackageManager();

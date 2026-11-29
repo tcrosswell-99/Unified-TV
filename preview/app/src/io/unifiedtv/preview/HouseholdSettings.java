@@ -59,6 +59,9 @@ final class HouseholdSettings {
 
     // --- Android
     static SharedPreferences prefs(Context c){return c.getSharedPreferences(PREFS,0);}
+    /** The room this TV is set up as: the household's choice, else "sony" on a Sony and "tcl" on anything else. */
+    static String room(SharedPreferences prefs){return prefs.getString("room",defaultRoom());}
+    private static String defaultRoom(){return android.os.Build.MANUFACTURER.toLowerCase(Locale.ROOT).contains("sony")?"sony":"tcl";}
     /**
      * Brings the saved settings to the current schema (SettingsSchema: this first migration, then version 2's checks)
      * before anything else writes a setting, and on every start removes any value that is corrupt, so its default applies
@@ -66,7 +69,7 @@ final class HouseholdSettings {
      */
     static synchronized void ensure(Context c){
         SharedPreferences p=prefs(c);Map<String,?> all=p.getAll();
-        String room=all.get("room") instanceof String?(String)all.get("room"):android.os.Build.MANUFACTURER.toLowerCase(Locale.ROOT).contains("sony")?"sony":"tcl";
+        String room=all.get("room") instanceof String?(String)all.get("room"):defaultRoom();
         Object version=all.get(VERSION);
         Map<String,Object> changes=version instanceof Integer&&(Integer)version>=SettingsSchema.VERSION?SettingsSchema.repair(all):SettingsSchema.migrate(all,room,Locale.getDefault().getCountry());
         if(changes.isEmpty())return;
@@ -86,10 +89,8 @@ final class HouseholdSettings {
     static String time(Context c,long at){return Instant.ofEpochMilli(at).atZone(zone(c)).format(clock(c));}
     /** Every app with a TV or phone launcher entry, by package (Unified TV itself left out). */
     static Set<String> installedPackages(Context c){
-        Set<String> out=new HashSet<>();android.content.pm.PackageManager pm=c.getPackageManager();
-        for(String category:new String[]{android.content.Intent.CATEGORY_LEANBACK_LAUNCHER,android.content.Intent.CATEGORY_LAUNCHER})
-            try{for(android.content.pm.ResolveInfo r:pm.queryIntentActivities(new android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(category),0))
-                if(r.activityInfo!=null&&!r.activityInfo.packageName.equals(c.getPackageName()))out.add(r.activityInfo.packageName);}catch(RuntimeException ignored){}
+        Set<String> out=new HashSet<>();String self=c.getPackageName();
+        for(LaunchableApps.App a:LaunchableApps.get(c).all)if(!a.pkg.equals(self))out.add(a.pkg);
         return out;
     }
     /** The dock for this room: the household's saved one, or (never edited) the suggestion from installed apps. */

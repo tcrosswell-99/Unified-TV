@@ -1,9 +1,6 @@
 package io.unifiedtv.preview;
 
 import android.content.Context;
-import android.content.Intent;
-import android.content.pm.PackageManager;
-import android.content.pm.ResolveInfo;
 import android.net.nsd.NsdManager;
 import android.net.nsd.NsdServiceInfo;
 import java.io.*;
@@ -44,10 +41,8 @@ final class AirPlayReceiver {
 
     /** The installed AirPin app's package, found by its own name rather than a guessed package id; null if none. */
     static String installed(Context c) {
-        PackageManager pm = c.getPackageManager();
-        for (String category : new String[]{Intent.CATEGORY_LEANBACK_LAUNCHER, Intent.CATEGORY_LAUNCHER})
-            for (ResolveInfo r : pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(category), 0))
-                if (isAirPin(String.valueOf(r.loadLabel(pm)))) return packageSeen = r.activityInfo.packageName;
+        for (LaunchableApps.App a : LaunchableApps.get(c).all)
+            if (isAirPin(a.label)) return packageSeen = a.pkg;
         return null;
     }
     static boolean isAirPin(String label) { return label != null && label.toLowerCase(Locale.ROOT).replace(" ", "").contains("airpin"); }

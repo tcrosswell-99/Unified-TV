@@ -46,11 +46,12 @@ public class LiveTvSafetyNetTest {
         ComponentName c=new ComponentName(LIVE,MAIN);ActivityInfo info=pm.addActivityIfNotPresent(c);info.nonLocalizedLabel="IPTV Smarters";
         IntentFilter f=new IntentFilter(Intent.ACTION_MAIN);f.addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER);
         try{pm.addIntentFilterForActivity(c,f);}catch(Exception e){throw new AssertionError(e);}
+        LaunchableApps.forget();AppsActivity.testWorker=Runnable::run;
         nordDropped();ShadowSettings.setCanDrawOverlays(false);LiveTvGuard.lastAction=null;ShadowDialog.reset();
         while(Shadows.shadowOf((android.app.Application)app()).getNextStartedService()!=null){}
         while(Shadows.shadowOf((android.app.Application)app()).getNextStoppedService()!=null){}
     }
-    @After public void reset(){Comeback.disarm();NordConnect.stop();LiveTvProtection.forTests=null;LiveTvProtection.last=null;ShadowSettings.setCanDrawOverlays(false);LiveTvGuard.running=false;}
+    @After public void reset(){AppsActivity.testWorker=null;Comeback.disarm();NordConnect.stop();LiveTvProtection.forTests=null;LiveTvProtection.last=null;ShadowSettings.setCanDrawOverlays(false);LiveTvGuard.running=false;}
 
     private static String words(View v){StringBuilder b=new StringBuilder();if(v instanceof TextView)b.append(((TextView)v).getText()).append(' ');if(v instanceof ViewGroup)for(int i=0;i<((ViewGroup)v).getChildCount();i++)b.append(words(((ViewGroup)v).getChildAt(i)));return b.toString();}
     private static Button find(View v,String text){if(v instanceof Button&&((Button)v).getText().toString().equals(text))return (Button)v;if(v instanceof ViewGroup)for(int i=0;i<((ViewGroup)v).getChildCount();i++){Button b=find(((ViewGroup)v).getChildAt(i),text);if(b!=null)return b;}return null;}

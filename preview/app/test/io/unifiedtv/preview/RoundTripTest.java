@@ -45,6 +45,7 @@ public class RoundTripTest {
         ComponentName c = new ComponentName(pkg, cls); ActivityInfo info = pm.addActivityIfNotPresent(c); info.nonLocalizedLabel = label;
         IntentFilter f = new IntentFilter(Intent.ACTION_MAIN); f.addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER);
         try { pm.addIntentFilterForActivity(c, f); } catch (Exception e) { throw new AssertionError(e); }
+        LaunchableApps.forget();   // Robolectric sends no package broadcast
     }
     private static LiveTvProtection.Facts facts(VpnGate.State vpn) {
         LiveTvProtection.Facts f = new LiveTvProtection.Facts(); f.vpn = vpn; f.nordInstalled = true; return f;
@@ -58,11 +59,11 @@ public class RoundTripTest {
         app().getSharedPreferences("unified-tv-preview", 0).edit().clear().putString("dock", RemoteJourneyTest.SEEDED).commit();
         install(LIVE, LIVE + ".MainActivity", "IPTV Smarters"); install(NORD, NORD + ".tv.TvMainActivity", "NordVPN");
         LiveTvProtection.forTests = facts(VpnGate.State.DISCONNECTED); ShadowSettings.setCanDrawOverlays(true); ShadowDialog.reset(); ShadowToast.reset();
-        AirPlayReceiver.ready = false; AirPlayReceiver.advertisedAs = ""; AirPlayStart.workerForTests = Runnable::run; AirPlayStart.pauseMs = 0;
+        AirPlayReceiver.ready = false; AirPlayReceiver.advertisedAs = ""; AirPlayStart.workerForTests = Runnable::run; AirPlayStart.pauseMs = 0; AppsActivity.testWorker = Runnable::run;
     }
     @After public void reset() {
         Comeback.disarm(); NordConnect.stop(); LiveTvProtection.forTests = null; ShadowSettings.setCanDrawOverlays(false);
-        AirPlayReceiver.probeForTests = null; AirPlayReceiver.ready = false; AirPlayStart.workerForTests = null; AirPlayStart.pauseMs = 1000;
+        AirPlayReceiver.probeForTests = null; AirPlayReceiver.ready = false; AirPlayStart.workerForTests = null; AirPlayStart.pauseMs = 1000; AppsActivity.testWorker = null;
         CleanupActivity.openerForTests = null; CleanupActivity.backgroundForTests = null;
     }
 

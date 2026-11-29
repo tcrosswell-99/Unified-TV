@@ -4,11 +4,9 @@ import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
-import android.content.pm.ResolveInfo;
 import android.graphics.*;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
-import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
 import android.widget.*;
@@ -48,7 +46,7 @@ public final class BuildMyTvActivity extends GlassScreen {
 
     @Override public void onCreate(Bundle b){super.onCreate(b);wide(true);   // cards and the dock preview: a wide task
         prefs=getSharedPreferences("unified-tv-preview",0);profile=Profiles.current(prefs);kids=Profiles.kids(prefs);
-        room=prefs.getString("room",Build.MANUFACTURER.toLowerCase(Locale.ROOT).contains("sony")?"sony":"tcl");
+        room=HouseholdSettings.room(prefs);
         approved=KidsPolicy.apps(prefs.getString(KidsPolicy.APPS_PREF,""));state=HubBuilder.load(prefs,profile);scan();
         // SET-BUILD-09: exactly one music app here and nothing chosen yet: it is the Music app, without a question.
         if(HubBuilder.autoMusic(state,found(AppCatalogue.MUSIC),reliable))save();
@@ -60,6 +58,9 @@ public final class BuildMyTvActivity extends GlassScreen {
     @Override protected void onResume(){super.onResume();
         if(state==null)return;
         // Back from a setup screen or the TV's own store: look again and redraw the same page, so focus is never stranded.
+        // Read the TV's apps afresh here (not the shared snapshot): an app just installed from the store may not have
+        // been announced yet.
+        if(resumed||!state.pendingInstall.isEmpty())LaunchableApps.forget();
         if(state.pendingInstall.isEmpty()){if(resumed){approved=KidsPolicy.apps(prefs.getString(KidsPolicy.APPS_PREF,""));scan();if(!HubBuilder.ARRANGE.equals(at))show(at);}resumed=true;return;}
         resumed=true;
         String e=state.pendingInstall;state.pendingInstall="";save();approved=KidsPolicy.apps(prefs.getString(KidsPolicy.APPS_PREF,""));scan();afterStore(e);
@@ -69,11 +70,10 @@ public final class BuildMyTvActivity extends GlassScreen {
 
     // --- Detection (SET-BUILD-01)
     private void scan(){
-        launchable.clear();boolean failed=false;PackageManager pm=getPackageManager();
-        for(String category:new String[]{Intent.CATEGORY_LEANBACK_LAUNCHER,Intent.CATEGORY_LAUNCHER})
-            try{for(ResolveInfo r:pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(category),0))
-                if(r.activityInfo!=null&&!r.activityInfo.packageName.equals(getPackageName()))launchable.put(r.activityInfo.packageName,String.valueOf(r.loadLabel(pm)));}catch(RuntimeException ex){failed=true;}
-        reliable=AppCatalogue.reliable(failed,launchable.size());
+        launchable.clear();PackageManager pm=getPackageManager();String self=getPackageName();
+        LaunchableApps.Snapshot apps=LaunchableApps.get(this);
+        for(LaunchableApps.App a:apps.all)if(!a.pkg.equals(self))launchable.put(a.pkg,a.label);
+        reliable=AppCatalogue.reliable(apps.failed,launchable.size());
         boolean store;try{store=pm.resolveActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("market://details?id=com.android.vending")),0)!=null;}catch(RuntimeException ex){store=false;}
         storeHandoff=store&&!kids;   // Kids never get the app store (as Music and Launch already rule)
     }

@@ -384,8 +384,8 @@ public final class MusicActivity extends GlassScreen {
     // --- the app itself
 
     /** The official Amazon Music app's launch intent, found by package or its own name; null when it isn't installed. */
-    static Intent find(Context c){PackageManager pm=c.getPackageManager();for(ResolveInfo ri:pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER),0)){
-        String pkg=ri.activityInfo.packageName;String name=ri.loadLabel(pm).toString().toLowerCase(Locale.ROOT);
+    static Intent find(Context c){PackageManager pm=c.getPackageManager();for(LaunchableApps.App a:LaunchableApps.get(c).leanback()){
+        String pkg=a.pkg;String name=a.label.toLowerCase(Locale.ROOT);
         if(NowPlaying.amazon(pkg)||name.equals("amazon music"))return pm.getLeanbackLaunchIntentForPackage(pkg);
     }return null;}
     /** Opens Amazon Music, or the TV's app store search for it when it isn't installed. */
