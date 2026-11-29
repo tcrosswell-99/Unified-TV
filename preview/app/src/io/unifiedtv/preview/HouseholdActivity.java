@@ -27,7 +27,7 @@ public final class HouseholdActivity extends android.app.Activity {
     @SuppressWarnings("deprecation") private android.content.Intent legacyScreen(){return getIntent().getParcelableExtra(Launch.SCREEN);}
     static void action(android.app.Activity activity,String name){
         android.content.Context app=activity.getApplicationContext();
-        Lanes.io().execute(()->{
+        Lanes.net().execute(()->{
             boolean ok=false;
             try{JSONObject config=new Vault(app).read("ha"),house=new Vault(app).read("household");String entity=house.optString(name);
                 String service=HaEntities.service(entity);if(service==null)throw new IllegalArgumentException();
@@ -37,7 +37,7 @@ public final class HouseholdActivity extends android.app.Activity {
         });
     }
     static void backgroundAction(android.content.Context context,String key){
-        Lanes.io().execute(()->{
+        Lanes.net().execute(()->{
             try{JSONObject config=new Vault(context).read("ha"),house=new Vault(context).read("household");String script=house.optString(key);
                 if(script.matches("script\\.[a-z0-9_]+"))LocalApi.post(config,"/api/services/script/turn_on",new JSONObject().put("entity_id",script));
             }catch(Exception ignored){}

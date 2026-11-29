@@ -29,7 +29,7 @@ final class SpokenMusic {
         if (!m.maybeEcho()) { at(a, m.query, pick(focus, m.focus), m.place.isEmpty() ? null : m.place, null, null, r); return; }
         r.say("One moment…");
         Context app = a.getApplicationContext();
-        Lanes.io().execute(() -> {
+        Lanes.net().execute(() -> {
             Echoes.Found f = Echoes.finder.find(app);
             Echoes.Echo e = f.problem == null ? Echoes.named(f.echoes, m.place) : null;
             a.runOnUiThread(() -> {
@@ -54,7 +54,7 @@ final class SpokenMusic {
         String shown = name != null ? name : place == null ? Echoes.targetName(prefs) : Echoes.EVERYWHERE.equals(target) ? "Everywhere" : target;
         r.say("Asking " + shown + " for “" + query + "”…");
         Context app = a.getApplicationContext();
-        Lanes.io().execute(() -> {
+        Lanes.net().execute(() -> {
             String no = Echoes.play(app, Echoes.ha(app), target, query, found);
             a.runOnUiThread(() -> {
                 if (a.isFinishing()) return;

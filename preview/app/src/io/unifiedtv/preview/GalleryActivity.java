@@ -65,15 +65,17 @@ public final class GalleryActivity extends GlassScreen {
     }
     /**
      * The picture read once and decoded at the screen's size (Images: never larger than shown; JPEGs at 16 bits a pixel
-     * on a 2 GB TV, MemoryBudget). A file too big to hold (over PhotoSource.MAX_BYTES) is streamed twice instead, as
+     * on a 2 GB TV, MemoryBudget). A file over IN_MEMORY is streamed twice instead, as
      * before, and decoded at no more than full HD.
      */
     private Bitmap load(Uri uri,int w,int h,boolean opaque565)throws java.io.IOException{
         byte[] data;
-        try(InputStream in=openImage(uri)){data=Streams.read(in,PhotoSource.MAX_BYTES,TooLarge::new);}
-        catch(TooLarge e){return stream(uri);}
-        return Images.decode(data,w,h,opaque565);
+        try(InputStream in=openImage(uri)){data=Streams.read(in,IN_MEMORY,TooLarge::new);}
+        catch(TooLarge|OutOfMemoryError e){return stream(uri);}
+        try{return Images.decode(data,w,h,opaque565);}catch(OutOfMemoryError e){data=null;return stream(uri);}
     }
+    /** Pictures up to this size are read once into memory (a phone photo is 2 to 6 MB); bigger ones stream, bounded. */
+    static final int IN_MEMORY=12*1024*1024;
     private static final class TooLarge extends Exception{}
     private Bitmap stream(Uri uri)throws java.io.IOException{
         BitmapFactory.Options opts=new BitmapFactory.Options();opts.inJustDecodeBounds=true;

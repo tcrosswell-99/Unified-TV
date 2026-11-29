@@ -33,7 +33,8 @@ final class DevicePage {
         List<Capabilities.Capability> all=read;
         if(all==null){
             if(!reading){reading=true;android.content.Context app=a.getApplicationContext();
-                a.offMain(()->Capabilities.read(app),r->{reading=false;read=r;if(a.on(-1,SettingsActivity.CAPABILITIES))a.show(a.overlay().category());});}
+                a.offMain(()->Capabilities.read(app),r->{reading=false;read=r;if(a.on(-1,SettingsActivity.CAPABILITIES))a.show(a.overlay().category());},
+                    ()->{reading=false;if(a.on(-1,SettingsActivity.CAPABILITIES))a.text("Couldn't read this TV just now. Open this page again to try once more.",15);});}
             return;
         }
         for(Capabilities.State s:Capabilities.ORDER){

@@ -83,7 +83,7 @@ public final class VpnActivity extends GlassScreen {
         if (kept.isEmpty()) {
             card(); TextView wait = busy("Getting NordVPN's countries…");
             android.content.Context app = getApplicationContext();
-            Lanes.io().execute(() -> { List<NordLynx.Country> got = OwnVpn.countries(app, false);
+            Lanes.net().execute(() -> { List<NordLynx.Country> got = OwnVpn.countries(app, false);
                 runOnUiThread(() -> { if (!countriesPage || isFinishing()) return; if (got.isEmpty()) { wait.setText("Unified TV couldn't get NordVPN's countries. Fastest still works."); row(OwnVpn.FASTEST, null, false, () -> pick("")); } else list(got); }); });
             return;
         }

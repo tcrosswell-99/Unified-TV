@@ -90,7 +90,7 @@ public final class SettingsActivity extends Screen {
         String asked=getIntent().getStringExtra("task");
         if(state==null&&asked!=null&&SetupPages.owns(asked))EditLock.ask(this,()->expandTask(asked));
     }
-    @Override protected void onDestroy(){if(setup!=null)setup.close();if(library!=null)library.close();checks.shutdownNow();clock.removeCallbacksAndMessages(null);super.onDestroy();}
+    @Override protected void onDestroy(){if(setup!=null)setup.close();if(library!=null)library.close();checks.shutdown();clock.removeCallbacksAndMessages(null);super.onDestroy();}
     /** Phone setup stops answering as soon as Settings leaves the screen; coming back shows a fresh code. */
     @Override protected void onStop(){if(setup!=null)setup.paused();if(preview!=null)revert(false);super.onStop();}
     @Override protected void onRestart(){super.onRestart();String t=overlay.task();if(overlay.page()==SettingsOverlay.Phase.TASK&&t!=null&&t.startsWith("phone-"))refresh();}
@@ -556,8 +556,10 @@ public final class SettingsActivity extends Screen {
         if(again)checkAnswers();
     }
     /** Work for a page off the main thread; its answer comes back on the main thread unless Settings has closed. */
-    <T> void offMain(java.util.concurrent.Callable<T> work,java.util.function.Consumer<T> done){
-        try{checks.execute(()->{T r;try{r=work.call();}catch(Exception e){return;}runOnUiThread(()->{if(!isDestroyed())done.accept(r);});});}
+    <T> void offMain(java.util.concurrent.Callable<T> work,java.util.function.Consumer<T> done){offMain(work,done,null);}
+    /** As above; {@code failed} runs on the main thread if the work threw, so a page never waits for ever. */
+    <T> void offMain(java.util.concurrent.Callable<T> work,java.util.function.Consumer<T> done,Runnable failed){
+        try{checks.execute(()->{T r;try{r=work.call();}catch(Exception e){if(failed!=null)runOnUiThread(()->{if(!isDestroyed())failed.run();});return;}runOnUiThread(()->{if(!isDestroyed())done.accept(r);});});}
         catch(java.util.concurrent.RejectedExecutionException closed){/* Settings has closed */}
     }
 

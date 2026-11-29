@@ -30,8 +30,12 @@ public final class AppsActivity extends Screen {
         // Efficiency pass (2 GB TVs): the apps are read once, off the main thread, and drawn when they arrive. With the
         // shared snapshot already fresh (Home has just read it) the grid draws at once, with no "Looking" step.
         LaunchableApps.Snapshot warm=LaunchableApps.kept(this);
-        if(warm!=null){read(warm);show(null);}else{show(null);load();}
+        if(warm!=null){read(warm);show(null);}else{show(null);load(null);}
     }
+    /** Back from App information, a store or Settings: an app may have gone or arrived, so the list is read again. */
+    @Override protected void onRestart(){super.onRestart();if(side==null)reloadIfChanged(null);}
+    /** Reads the apps again (off the main thread) only when the shared list changed since this grid was drawn. */
+    private void reloadIfChanged(String back){LaunchableApps.Snapshot now=LaunchableApps.kept(this);if(now==null||now!=drawn)load(back);}
     @Override protected void onDestroy(){gone=true;own.shutdownNow();main.removeCallbacksAndMessages(null);super.onDestroy();}
     private List<String> dock(){return HouseholdSettings.dock(this,room);}
     private int capacity(){return DockCapacity.get(prefs,Profiles.current(prefs));}
@@ -49,20 +53,22 @@ public final class AppsActivity extends Screen {
     private static final class Entry{final String pkg,label;final ResolveInfo info;Entry(String pkg,String label,ResolveInfo info){this.pkg=pkg;this.label=label;this.info=info;}}
     /** The installed apps by name (null until read) and Kids' Live TV app ("" when none). */
     private List<Entry> apps;private String livePkg="";
+    /** The shared list this grid was drawn from. */
+    private LaunchableApps.Snapshot drawn;
     /** What each tile shows now, by Unified TV id or package, so an edit changes only the tiles it affects. */
     private static final class Shown{final String label;final boolean shortcut;final TextView name;final View tile;final ImageView art;boolean onHome;
         Shown(String label,boolean shortcut,TextView name,View tile,ImageView art,boolean onHome){this.label=label;this.shortcut=shortcut;this.name=name;this.tile=tile;this.art=art;this.onHome=onHome;}}
     private final Map<String,Shown> tiles=new LinkedHashMap<>();
     private View first;
-    private void load(){
+    private void load(String back){
         android.content.Context app=getApplicationContext();boolean kids=Profiles.kids(prefs);
         work(()->{
             LaunchableApps.Snapshot s=LaunchableApps.get(app);
             List<Entry> list=entries(s,app.getPackageName());String live=kids?live(app):"";
-            main.post(()->{if(gone)return;apps=list;livePkg=live;show(null);});
+            main.post(()->{if(gone)return;drawn=s;apps=list;livePkg=live;show(back);});
         });
     }
-    private void read(LaunchableApps.Snapshot s){apps=entries(s,getPackageName());livePkg=Profiles.kids(prefs)?live(this):"";}
+    private void read(LaunchableApps.Snapshot s){drawn=s;apps=entries(s,getPackageName());livePkg=Profiles.kids(prefs)?live(this):"";}
     private static String live(android.content.Context c){try{return LiveTvProtection.livePackage(c);}catch(RuntimeException e){return "";}}
     /** Every app but Unified TV, by its shown name (DockLabels), each package once: as Apps always listed them. */
     private static List<Entry> entries(LaunchableApps.Snapshot s,String self){
@@ -200,6 +206,7 @@ public final class AppsActivity extends Screen {
         // Only what the edit changed is redrawn (efficiency pass): focus goes back to the tile the sidebar was for.
         String back=sideFor;sideFor=null;if(back==null)return;refreshHome();
         Shown s=tiles.get(back);View to=s!=null?s.tile:first;if(to!=null)to.requestFocus();
+        reloadIfChanged(back);
     }
     /** For tests: whether the management sidebar is open. */
     boolean sideOpen(){return side!=null;}

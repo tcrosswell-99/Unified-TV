@@ -50,6 +50,12 @@ final class Lanes {
 
     /** The shared pool for short, unordered jobs (Java priority 4 is Android's THREAD_PRIORITY_BACKGROUND). */
     static Executor io() { return IO_VIEW; }
+    private static final Executor NET_VIEW = LANES::execute;
+    /**
+     * For one network call that may wait many seconds (Home Assistant, Echo, NordLynx countries): each job gets its own
+     * reused thread at once, as the raw threads before did, so a slow household network never holds up io()'s short jobs.
+     */
+    static Executor net() { return NET_VIEW; }
     /** A new ordered lane: one job at a time, in order. {@code name} names the thread while one of its jobs runs. */
     static Lane serial(String name) { return new Lane(name, 1); }
     /** A new lane running up to {@code width} jobs at once, started in order. */

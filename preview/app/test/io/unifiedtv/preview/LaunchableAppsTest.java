@@ -176,5 +176,21 @@ public class LaunchableAppsTest {
             assertEquals(2, asked.size());
         }
     }
+    @Test public void appsReadsAgainWhenAnAppWasRemovedMeanwhile() {
+        install("com.example.clock", "Clock", TV); install("com.example.radio", "Radio", TV);
+        try (ActivityController<AppsActivity> c = Robolectric.buildActivity(AppsActivity.class).setup()) {
+            View root = c.get().findViewById(android.R.id.content); assertNotNull(described(root, "Radio"));
+            c.pause().stop();
+            // Radio uninstalled while Apps was hidden (from App information): the TV no longer lists it.
+            LaunchableApps.Query before = LaunchableApps.query;
+            LaunchableApps.query = (pm, intent) -> { List<android.content.pm.ResolveInfo> out = new ArrayList<>(before.query(pm, intent));
+                out.removeIf(r -> r.activityInfo.packageName.equals("com.example.radio")); return out; };
+            LaunchableApps.CHANGES.onReceive(app(), new Intent(Intent.ACTION_PACKAGE_REMOVED, android.net.Uri.parse("package:com.example.radio")));
+            c.restart().resume(); Shadows.shadowOf(Looper.getMainLooper()).idle();
+            root = c.get().findViewById(android.R.id.content);
+            assertNull("the removed app's tile is gone", described(root, "Radio"));
+            assertNotNull(described(root, "Clock"));
+        }
+    }
     private static String words(View v) { StringBuilder b = new StringBuilder(); if (v instanceof TextView) b.append(((TextView) v).getText()).append('\n'); if (v instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) v).getChildCount(); i++) b.append(words(((ViewGroup) v).getChildAt(i))); return b.toString(); }
 }
