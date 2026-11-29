@@ -25,7 +25,8 @@ import java.time.Duration;
 public class ReturnJourneyTest {
     private static final String NORD=LiveTvProtection.NORDVPN;
     private Context app(){return RuntimeEnvironment.getApplication();}
-    @Before public void clean(){app().getSharedPreferences("unified-tv-preview",0).edit().clear().putString("dock",RemoteJourneyTest.SEEDED).commit();}
+    @Before public void clean(){app().getSharedPreferences("unified-tv-preview",0).edit().clear().putString("dock",RemoteJourneyTest.SEEDED).commit();AppsActivity.testWorker=Runnable::run;}
+    @org.junit.After public void reset(){AppsActivity.testWorker=null;}
     private static void idle(int ms){Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofMillis(ms));}
     /** Installs a fake TV app whose leanback entry is {@code main}, plus a settings screen it also lists first. */
     private void install(String pkg,String main,int launchMode,String label){
@@ -35,6 +36,7 @@ public class ReturnJourneyTest {
             IntentFilter f=new IntentFilter(Intent.ACTION_MAIN);f.addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER);
             try{pm.addIntentFilterForActivity(c,f);}catch(Exception e){throw new AssertionError(e);}
         }
+        LaunchableApps.forget();   // Robolectric sends no package broadcast
     }
     private static Object get(Object o,String name){try{java.lang.reflect.Field f=o.getClass().getDeclaredField(name);f.setAccessible(true);return f.get(o);}catch(Exception e){throw new AssertionError(e);}}
     private static boolean flag(Intent i,int f){return (i.getFlags()&f)!=0;}

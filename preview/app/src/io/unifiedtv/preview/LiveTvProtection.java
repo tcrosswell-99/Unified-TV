@@ -116,9 +116,10 @@ final class LiveTvProtection {
         SharedPreferences p=c.getSharedPreferences("unified-tv-preview",0);String configured=p.getString("livePackage","");
         PackageManager pm=c.getPackageManager();
         if(!configured.isEmpty()&&Launch.entry(pm,configured)!=null)return configured;
-        Set<String> found=new LinkedHashSet<>();
-        for(String category:new String[]{Intent.CATEGORY_LEANBACK_LAUNCHER,Intent.CATEGORY_LAUNCHER})
-            for(ResolveInfo r:pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(category),0)){String pkg=r.activityInfo.packageName;if(Endpoint.protectedApp(pkg,String.valueOf(r.loadLabel(pm)),""))found.add(pkg);}
+        Set<String> found=new LinkedHashSet<>();LaunchableApps.Snapshot apps=LaunchableApps.get(c);
+        // A failed read stays an error, as before: part of the list could make one of several look like the only one.
+        if(apps.failed)throw new IllegalStateException("The TV didn't list its apps");
+        for(LaunchableApps.App a:apps.all)if(Endpoint.protectedApp(a.pkg,a.label,""))found.add(a.pkg);
         return found.size()==1?found.iterator().next():"";
     }
     /** The apps that can run a VPN, and the ones left out with why: Owner diagnostics only, never the decision. */

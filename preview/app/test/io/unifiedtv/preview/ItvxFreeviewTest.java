@@ -34,6 +34,7 @@ public class ItvxFreeviewTest {
         ComponentName c=new ComponentName(pkg,activity);ActivityInfo info=pm.addActivityIfNotPresent(c);info.nonLocalizedLabel=label;if(info.applicationInfo!=null)info.applicationInfo.nonLocalizedLabel=label;
         IntentFilter f=new IntentFilter(Intent.ACTION_MAIN);f.addCategory(category);
         try{pm.addIntentFilterForActivity(c,f);}catch(Exception e){throw new AssertionError(e);}
+        LaunchableApps.forget();   // Robolectric sends no package broadcast
     }
     @Before public void tv(){
         prefs().edit().clear().commit();
@@ -41,9 +42,9 @@ public class ItvxFreeviewTest {
         install(ITVX,ITVX_MAIN,"ITV Hub",Intent.CATEGORY_LAUNCHER);   // the phone build: no Android TV launcher entry
         install(FREEVIEW,FREEVIEW+".Main","Freeview Play",Intent.CATEGORY_LEANBACK_LAUNCHER);
         install("com.example.clock","com.example.clock.Main","Clock",Intent.CATEGORY_LEANBACK_LAUNCHER);
-        LiveTvProtection.forTests=new LiveTvProtection.Facts();AppPickerActivity.testWorker=Runnable::run;
+        LiveTvProtection.forTests=new LiveTvProtection.Facts();AppPickerActivity.testWorker=Runnable::run;AppsActivity.testWorker=Runnable::run;
     }
-    @After public void reset(){AppPickerActivity.testWorker=null;LiveTvProtection.forTests=null;LiveTvProtection.last=null;prefs().edit().clear().commit();}
+    @After public void reset(){AppPickerActivity.testWorker=null;AppsActivity.testWorker=null;LiveTvProtection.forTests=null;LiveTvProtection.last=null;prefs().edit().clear().commit();}
     private static boolean opensItvx(Intent i){return i!=null&&i.getComponent()!=null&&ITVX.equals(i.getComponent().getPackageName())&&ITVX_MAIN.equals(i.getComponent().getClassName());}
     /** DockGlyphs' own bold face (Robolectric's typefaces don't report their weight). */
     private static Typeface bold(){try{Field f=DockGlyphs.class.getDeclaredField("BOLD");f.setAccessible(true);return (Typeface)f.get(null);}catch(Exception e){throw new AssertionError(e);}}

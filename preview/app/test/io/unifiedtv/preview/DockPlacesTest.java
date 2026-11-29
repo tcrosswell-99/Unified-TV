@@ -36,14 +36,15 @@ public class DockPlacesTest {
         ComponentName c=new ComponentName(pkg,pkg+".Main");ActivityInfo info=pm.addActivityIfNotPresent(c);info.nonLocalizedLabel=label;if(info.applicationInfo!=null)info.applicationInfo.nonLocalizedLabel=label;
         IntentFilter f=new IntentFilter(Intent.ACTION_MAIN);f.addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER);
         try{pm.addIntentFilterForActivity(c,f);}catch(Exception e){throw new AssertionError(e);}
+        LaunchableApps.forget();   // Robolectric sends no package broadcast
     }
     @Before public void clean(){
         prefs().edit().clear().putString("dock","netflix,disney,bbc,music,library").commit();
         install("com.netflix.ninja","Netflix");install(SONY_SELECT,"Sony Select");install(REAM,"ReamSmartz");
-        LiveTvProtection.forTests=facts(VpnGate.State.DISCONNECTED);ShadowDialog.reset();AppPickerActivity.testWorker=Runnable::run;
+        LiveTvProtection.forTests=facts(VpnGate.State.DISCONNECTED);ShadowDialog.reset();AppPickerActivity.testWorker=Runnable::run;AppsActivity.testWorker=Runnable::run;
         while(Shadows.shadowOf((android.app.Application)app()).getNextStartedService()!=null){}
     }
-    @After public void reset(){AppPickerActivity.testWorker=null;Comeback.disarm();NordConnect.stop();LiveTvProtection.forTests=null;LiveTvProtection.last=null;LiveTvGuard.running=false;}
+    @After public void reset(){AppPickerActivity.testWorker=null;AppsActivity.testWorker=null;Comeback.disarm();NordConnect.stop();LiveTvProtection.forTests=null;LiveTvProtection.last=null;LiveTvGuard.running=false;}
     private static LiveTvProtection.Facts facts(VpnGate.State vpn){LiveTvProtection.Facts f=new LiveTvProtection.Facts();f.vpn=vpn;f.nordInstalled=true;return f;}
 
     // --- Home's dock, by reflection (Home is one drawn view)

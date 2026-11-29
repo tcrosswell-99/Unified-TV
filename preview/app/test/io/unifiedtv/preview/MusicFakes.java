@@ -84,5 +84,6 @@ final class MusicFakes {
             IntentFilter f = new IntentFilter(Intent.ACTION_SEARCH); f.addCategory(Intent.CATEGORY_DEFAULT);
             spm.addIntentFilterForActivity(find, f);
         }
+        LaunchableApps.forget();   // Robolectric sends no package broadcast
     }
 }

@@ -26,45 +26,124 @@ import java.util.*;
  */
 public final class AppsActivity extends Screen {
     private SharedPreferences prefs;private String room;
-    @Override public void onCreate(Bundle b){super.onCreate(b);prefs=getSharedPreferences("unified-tv-preview",0);room=prefs.getString("room",Build.MANUFACTURER.toLowerCase(Locale.ROOT).contains("sony")?"sony":"tcl");show(null);}
+    @Override public void onCreate(Bundle b){super.onCreate(b);prefs=getSharedPreferences("unified-tv-preview",0);room=HouseholdSettings.room(prefs);
+        // Efficiency pass (2 GB TVs): the apps are read once, off the main thread, and drawn when they arrive. With the
+        // shared snapshot already fresh (Home has just read it) the grid draws at once, with no "Looking" step.
+        LaunchableApps.Snapshot warm=LaunchableApps.kept(this);
+        if(warm!=null){read(warm);show(null);}else{show(null);load();}
+    }
+    @Override protected void onDestroy(){gone=true;own.shutdownNow();main.removeCallbacksAndMessages(null);super.onDestroy();}
     private List<String> dock(){return HouseholdSettings.dock(this,room);}
     private int capacity(){return DockCapacity.get(prefs,Profiles.current(prefs));}
     /** The tiles this profile's Home shows. */
     private List<String> onHome(){return DockPolicy.visible(dock(),capacity());}
+
+    // --- Reading the apps (once, on the worker) and their art (at the tile's size, on the worker)
+    /** For tests: run the worker's jobs here instead (null: Apps' own background thread). */
+    static java.util.concurrent.Executor testWorker;
+    private final java.util.concurrent.ExecutorService own=java.util.concurrent.Executors.newSingleThreadExecutor();
+    private final Handler main=new Handler(Looper.getMainLooper());
+    private volatile boolean gone;
+    private void work(Runnable job){try{(testWorker!=null?testWorker:own).execute(job);}catch(java.util.concurrent.RejectedExecutionException ignored){}}
+    /** One app as Apps lists it. */
+    private static final class Entry{final String pkg,label;final ResolveInfo info;Entry(String pkg,String label,ResolveInfo info){this.pkg=pkg;this.label=label;this.info=info;}}
+    /** The installed apps by name (null until read) and Kids' Live TV app ("" when none). */
+    private List<Entry> apps;private String livePkg="";
+    /** What each tile shows now, by Unified TV id or package, so an edit changes only the tiles it affects. */
+    private static final class Shown{final String label;final boolean shortcut;final TextView name;final View tile;final ImageView art;boolean onHome;
+        Shown(String label,boolean shortcut,TextView name,View tile,ImageView art,boolean onHome){this.label=label;this.shortcut=shortcut;this.name=name;this.tile=tile;this.art=art;this.onHome=onHome;}}
+    private final Map<String,Shown> tiles=new LinkedHashMap<>();
+    private View first;
+    private void load(){
+        android.content.Context app=getApplicationContext();boolean kids=Profiles.kids(prefs);
+        work(()->{
+            LaunchableApps.Snapshot s=LaunchableApps.get(app);
+            List<Entry> list=entries(s,app.getPackageName());String live=kids?live(app):"";
+            main.post(()->{if(gone)return;apps=list;livePkg=live;show(null);});
+        });
+    }
+    private void read(LaunchableApps.Snapshot s){apps=entries(s,getPackageName());livePkg=Profiles.kids(prefs)?live(this):"";}
+    private static String live(android.content.Context c){try{return LiveTvProtection.livePackage(c);}catch(RuntimeException e){return "";}}
+    /** Every app but Unified TV, by its shown name (DockLabels), each package once: as Apps always listed them. */
+    private static List<Entry> entries(LaunchableApps.Snapshot s,String self){
+        Map<String,LaunchableApps.App> byName=new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        for(LaunchableApps.App a:s.all){if(a.pkg.equals(self))continue;String key=DockLabels.shown(a.pkg,a.label)+"\u0000"+a.pkg;if(!byName.containsKey(key))byName.put(key,a);}
+        List<Entry> out=new ArrayList<>();Set<String> seen=new HashSet<>();
+        for(Map.Entry<String,LaunchableApps.App> e:byName.entrySet()){String pkg=e.getValue().pkg;if(!seen.add(pkg))continue;out.add(new Entry(pkg,e.getKey().substring(0,e.getKey().indexOf('\u0000')),e.getValue().info));}
+        return out;
+    }
+    /** Each tile's banner (else its icon), drawn once at the tile's size on the worker, in grid order. */
+    private void loadArt(List<Entry> wanted){
+        if(wanted.isEmpty())return;
+        PackageManager pm=getApplicationContext().getPackageManager();android.content.res.Resources res=getResources();int bannerH=dp(72),iconH=dp(56);
+        work(()->{
+            for(Entry e:wanted){if(gone)return;
+                Drawable banner=null,icon=null;
+                try{banner=e.info.activityInfo.loadBanner(pm);}catch(RuntimeException ignored){}
+                if(banner==null)try{icon=pm.getApplicationIcon(e.pkg);}catch(Exception ignored){}
+                Drawable small=null;try{small=banner!=null?atSize(res,banner,bannerH*4,bannerH):icon!=null?atSize(res,icon,iconH,iconH):null;}catch(RuntimeException ignored){}
+                Drawable shown=small;boolean isBanner=banner!=null&&small!=null;
+                main.post(()->{if(!gone)art(e.pkg,shown,isBanner);});
+            }
+        });
+    }
+    /** A drawable drawn once into a bitmap that fits {@code maxW} by {@code h}, keeping its shape. */
+    static Drawable atSize(android.content.res.Resources res,Drawable d,int maxW,int h){
+        int iw=d.getIntrinsicWidth(),ih=d.getIntrinsicHeight(),w,hh;
+        if(iw>0&&ih>0){float s=Math.min(maxW/(float)iw,h/(float)ih);w=Math.max(1,Math.round(iw*s));hh=Math.max(1,Math.round(ih*s));}
+        else{w=maxW==h?h:Math.min(maxW,Math.round(h*16f/9));hh=h;}
+        android.graphics.Bitmap bm=android.graphics.Bitmap.createBitmap(w,hh,android.graphics.Bitmap.Config.ARGB_8888);
+        d.setBounds(0,0,w,hh);d.draw(new android.graphics.Canvas(bm));
+        android.graphics.drawable.BitmapDrawable out=new android.graphics.drawable.BitmapDrawable(res,bm);out.setBounds(0,0,w,hh);return out;
+    }
+    /** The art arrived: a banner fills the art band; an icon sits centred in it (the same 72 dp, so nothing moves). */
+    private void art(String pkg,Drawable d,boolean banner){
+        Shown s=tiles.get(pkg);if(s==null||s.art==null)return;
+        if(!banner){LinearLayout.LayoutParams ip=new LinearLayout.LayoutParams(dp(56),dp(56));ip.topMargin=dp(8);ip.bottomMargin=dp(8);s.art.setLayoutParams(ip);}
+        s.art.setImageDrawable(d);
+    }
+
     private void show(String focus){
         boolean kids=Profiles.kids(prefs);java.util.Set<String> approved=KidsPolicy.apps(prefs.getString(KidsPolicy.APPS_PREF,""));
         page("Apps");text(kids?"Apps an adult has allowed for Kids. Ask an adult to add more.":"Hold OK on an app to add it to Home or remove it.",17);
-        PackageManager pm=getPackageManager();Map<String,ResolveInfo> apps=new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
-        for(String category:new String[]{Intent.CATEGORY_LEANBACK_LAUNCHER,Intent.CATEGORY_LAUNCHER})
-            for(ResolveInfo r:pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(category),0)){if(r.activityInfo==null||r.activityInfo.packageName.equals(getPackageName()))continue;String label=DockLabels.shown(r.activityInfo.packageName,String.valueOf(r.loadLabel(pm)));if(!apps.containsKey(label+"\u0000"+r.activityInfo.packageName))apps.put(label+"\u0000"+r.activityInfo.packageName,r);}
-        List<String> home=onHome();Set<String> seen=new HashSet<>();LinearLayout row=null;int n=0;View target=null;
+        tiles.clear();first=null;
+        if(apps==null){text(AppPickerActivity.LOOKING,20);button("Back to Home",this::finish);stage();return;}
+        List<String> home=onHome();LinearLayout row=null;int n=0;View target=null;
         // Unified TV's own shortcuts (no app of their own) come first, so a removed one can always be put back.
         List<String> own=DockPolicy.shortcuts(room);
         for(String id:own){String label=SHORTCUTS.getOrDefault(id,id);
-            if(kids&&!id.equals(DockPolicy.LIBRARY)&&!(id.equals("live")?approved.contains(LiveTvProtection.livePackage(this)):approved.contains(id)))continue;
+            if(kids&&!id.equals(DockPolicy.LIBRARY)&&!(id.equals("live")?approved.contains(livePkg):approved.contains(id)))continue;
             if(n++%5==0){row=new LinearLayout(this);column.addView(row);}
             boolean onHome=home.contains(id);Button open=styled(label+(onHome?"  ·  On Home":""),()->shortcut(id));open.setTextSize(16);open.setOnLongClickListener(v->{menu(id,label);return true;});
-            open.setContentDescription(label+(onHome?", on Home":"")+". Hold OK for options.");row.addView(open,new LinearLayout.LayoutParams(0,-2,1));if(id.equals(focus)||(target==null&&n==1))target=open;}
-        for(Map.Entry<String,ResolveInfo> e:apps.entrySet()){String pkg=e.getValue().activityInfo.packageName;if(!seen.add(pkg)||(kids&&!approved.contains(pkg)))continue;String label=e.getKey().substring(0,e.getKey().indexOf('\u0000'));
+            open.setContentDescription(label+(onHome?", on Home":"")+". Hold OK for options.");row.addView(open,new LinearLayout.LayoutParams(0,-2,1));if(id.equals(focus)||(target==null&&n==1))target=open;
+            tiles.put(id,new Shown(label,true,open,open,null,onHome));if(first==null)first=open;}
+        List<Entry> wanted=new ArrayList<>();
+        for(Entry e:apps){String pkg=e.pkg;if(kids&&!approved.contains(pkg))continue;String label=e.label;
             if(n++%5==0){row=new LinearLayout(this);column.addView(row);}
-            boolean onHome=home.contains(DockPolicy.canonical(pkg));Drawable banner=null,icon=null;
-            try{banner=e.getValue().activityInfo.loadBanner(pm);}catch(RuntimeException ignored){}
-            if(banner==null)try{icon=pm.getApplicationIcon(pkg);}catch(Exception ignored){}
-            View tile=appTile(pkg,label,banner,icon,onHome);
+            boolean onHome=home.contains(DockPolicy.canonical(pkg));
+            View tile=appTile(pkg,label,onHome);
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-1,1);lp.setMargins(dp(6),dp(6),dp(6),dp(6));
             row.addView(tile,lp);if(pkg.equals(focus))target=tile;else if(target==null&&n==1)target=tile;
+            if(first==null)first=tile;wanted.add(e);
         }
         if(apps.isEmpty())text("No apps found.",20);
         button("Back to Home",this::finish);if(target!=null)target.requestFocus();
-        stage();
+        stage();loadArt(wanted);
+    }
+    /** After an edit: only the tiles whose "On Home" changed are redrawn (no new read of the TV, no new art). */
+    private void refreshHome(){
+        List<String> home=onHome();
+        for(Map.Entry<String,Shown> e:tiles.entrySet()){Shown s=e.getValue();boolean now=home.contains(s.shortcut?e.getKey():DockPolicy.canonical(e.getKey()));
+            if(now==s.onHome)continue;s.onHome=now;
+            String words=s.label+(now?"  ·  On Home":"");s.name.setText(words);s.tile.setContentDescription(s.label+(now?", on Home":"")+". Hold OK for options.");}
     }
     /**
      * One app, one tile (owner's Sony: an icon floating above a separate name button read as two unrelated things): its
      * own Android TV banner (16:9) if it has one, else its icon centred, on one dark glass card with its name below inside
      * the same card (two lines at most, then an ellipsis). The whole tile takes focus: it lifts a little and brightens.
-     * OK opens the app; Hold OK opens the management sidebar.
+     * OK opens the app; Hold OK opens the management sidebar. The art band is kept empty until the art is drawn (loadArt).
      */
-    View appTile(String pkg,String label,Drawable banner,Drawable icon,boolean onHome){
+    View appTile(String pkg,String label,boolean onHome){
         LinearLayout tile=new LinearLayout(this);tile.setOrientation(LinearLayout.VERTICAL);tile.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
         tile.setPadding(dp(10),dp(10),dp(10),dp(8));tile.setFocusable(true);tile.setFocusableInTouchMode(true);tile.setClickable(true);tile.setLongClickable(true);
         android.graphics.drawable.StateListDrawable bg=new android.graphics.drawable.StateListDrawable();
@@ -72,14 +151,14 @@ public final class AppsActivity extends Screen {
         android.graphics.drawable.GradientDrawable rest=new android.graphics.drawable.GradientDrawable();rest.setColor(0xCC1B2333);rest.setCornerRadius(dp(14));rest.setStroke(Math.max(1,dp(1)),0x40FFFFFF);
         bg.addState(new int[]{android.R.attr.state_focused},lit);bg.addState(new int[]{android.R.attr.state_pressed},lit);bg.addState(new int[]{},rest);tile.setBackground(bg);
         ImageView art=new ImageView(this);art.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);art.setScaleType(ImageView.ScaleType.FIT_CENTER);art.setDuplicateParentStateEnabled(true);
-        if(banner!=null){art.setImageDrawable(banner);tile.addView(art,new LinearLayout.LayoutParams(-1,dp(72)));}
-        else{art.setImageDrawable(icon);LinearLayout.LayoutParams ip=new LinearLayout.LayoutParams(dp(56),dp(56));ip.topMargin=dp(8);ip.bottomMargin=dp(8);tile.addView(art,ip);}
+        tile.addView(art,new LinearLayout.LayoutParams(-1,dp(72)));
         TextView name=new TextView(this);name.setText(label+(onHome?"  ·  On Home":""));name.setTextColor(0xFFFAFAFC);name.setTextSize(15);name.setGravity(android.view.Gravity.CENTER);
         name.setMaxLines(2);name.setEllipsize(android.text.TextUtils.TruncateAt.END);name.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);name.setDuplicateParentStateEnabled(true);
         LinearLayout.LayoutParams np=new LinearLayout.LayoutParams(-1,-2);np.topMargin=dp(6);tile.addView(name,np);
         tile.setContentDescription(label+(onHome?", on Home":"")+". Hold OK for options.");
         tile.setOnClickListener(v->launch(pkg,label));tile.setOnLongClickListener(v->{menu(pkg,label);return true;});
         tile.setOnFocusChangeListener((v,f)->{float to=f?1.06f:1f;if(calm()){v.setScaleX(to);v.setScaleY(to);}else v.animate().scaleX(to).scaleY(to).setDuration(SettingsOverlay.FOCUS_MS).start();});
+        tiles.put(pkg,new Shown(label,false,name,tile,art,onHome));
         return tile;
     }
     // --- The management sidebar (OD-19)
@@ -118,7 +197,9 @@ public final class AppsActivity extends Screen {
     /** Closes the sidebar; focus goes back to the app it was opened for. */
     private void closeSide(){
         if(side==null)return;stage.removeView(side);side=null;grid.setAlpha(1f);((ViewGroup)grid).setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
-        String back=sideFor;sideFor=null;if(back!=null)show(back);
+        // Only what the edit changed is redrawn (efficiency pass): focus goes back to the tile the sidebar was for.
+        String back=sideFor;sideFor=null;if(back==null)return;refreshHome();
+        Shown s=tiles.get(back);View to=s!=null?s.tile:first;if(to!=null)to.requestFocus();
     }
     /** For tests: whether the management sidebar is open. */
     boolean sideOpen(){return side!=null;}

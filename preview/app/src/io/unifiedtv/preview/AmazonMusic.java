@@ -65,32 +65,21 @@ final class AmazonMusic {
 
     /** Amazon Music's package names on this TV: the known ids, plus any launchable app named "Amazon Music". */
     static Set<String> packages(Context c) {
-        long now = SystemClock.uptimeMillis();
-        Set<String> kept = found;
-        if (kept != null && now >= foundAt && now - foundAt < KEEP_MS) return kept;
-        Set<String> out = scan(c);
-        found = java.util.Collections.unmodifiableSet(out); foundAt = now;
-        return found;
-    }
-    /** The scan above is kept this long: it reads every launchable app, which is slow on a 2 GB TV (AGENTS rule 5). */
-    static final long KEEP_MS = 30_000;
-    private static volatile Set<String> found; private static volatile long foundAt;
-    /** Tests: forget the last scan. */
-    static void rescan() { found = null; }
-    private static Set<String> scan(Context c) {
+        // Read from the shared launcher snapshot (LaunchableApps: kept until an app changes, 30 s at most), which is what
+        // makes this cheap on a 2 GB TV (AGENTS rule 5); the set is worked out again only when the snapshot is new.
+        LaunchableApps.Snapshot apps = LaunchableApps.get(c);
+        Found kept = found;
+        if (kept != null && kept.from == apps) return kept.packages;
         Set<String> out = new LinkedHashSet<>(Arrays.asList(NowPlaying.AMAZON));
-        PackageManager pm = c.getPackageManager();
-        for (String category : new String[]{Intent.CATEGORY_LEANBACK_LAUNCHER, Intent.CATEGORY_LAUNCHER}) {
-            List<ResolveInfo> found;
-            try { found = pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(category), 0); } catch (RuntimeException e) { continue; }
-            if (found == null) continue;
-            for (ResolveInfo r : found) {
-                if (r.activityInfo == null) continue;
-                try { if (isAmazonLabel(r.loadLabel(pm))) out.add(r.activityInfo.packageName); } catch (RuntimeException ignored) { }
-            }
-        }
-        return out;
+        for (LaunchableApps.App a : apps.all) if (isAmazonLabel(a.label)) out.add(a.pkg);
+        Set<String> packages = java.util.Collections.unmodifiableSet(out);
+        found = new Found(apps, packages);
+        return packages;
     }
+    private static final class Found { final LaunchableApps.Snapshot from; final Set<String> packages; Found(LaunchableApps.Snapshot from, Set<String> packages) { this.from = from; this.packages = packages; } }
+    private static volatile Found found;
+    /** Tests: forget the last scan (and the shared launcher snapshot it came from). */
+    static void rescan() { found = null; LaunchableApps.forget(); }
 
     /** The installed Amazon Music package (the TV build first), or null. */
     static String installed(Context c) {

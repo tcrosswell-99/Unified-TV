@@ -9,7 +9,6 @@ import android.graphics.Rect;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
-import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -83,7 +82,7 @@ public final class AppPickerActivity extends GlassScreen {
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
         Intent i=getIntent();mode=LIVE.equals(i.getStringExtra(MODE))?LIVE:PLACE;place=i.getIntExtra(PLACE,-1);replacing=i.getStringExtra(REPLACING);after=i.getStringExtra(AFTER);thenOpen=i.getBooleanExtra(THEN_OPEN,false);
-        room=prefs.getString("room",Build.MANUFACTURER.toLowerCase(Locale.ROOT).contains("sony")?"sony":"tcl");
+        room=HouseholdSettings.room(prefs);
         boolean live=LIVE.equals(mode);
         page(live?DockPicker.LIVE_TITLE:replacing!=null?DockPicker.REPLACE_TITLE:DockPicker.TITLE,
             live?LiveTvProtection.RULE+" Choosing an app here never unlocks it.":replacing!=null?"Instead of "+DockCapacity.name(this,replacing)+". It stays installed and in Apps.":"Place "+(place+1)+" on Home");
@@ -112,12 +111,7 @@ public final class AppPickerActivity extends GlassScreen {
         android.content.Context app=getApplicationContext();String self=getPackageName();boolean live=LIVE.equals(mode);
         work(()->{
             Map<String,String> found=new LinkedHashMap<>();Map<String,ResolveInfo> infos=new HashMap<>();Set<String> vpn=new HashSet<>();
-            PackageManager pm=app.getPackageManager();
-            for(String category:new String[]{Intent.CATEGORY_LEANBACK_LAUNCHER,Intent.CATEGORY_LAUNCHER}){
-                List<ResolveInfo> list;try{list=pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(category),0);}catch(RuntimeException e){continue;}
-                for(ResolveInfo r:list){if(r.activityInfo==null)continue;String pkg=r.activityInfo.packageName;if(pkg.equals(self)||found.containsKey(pkg))continue;
-                    String label;try{label=String.valueOf(r.loadLabel(pm));}catch(RuntimeException e){label=pkg;}found.put(pkg,label);infos.put(pkg,r);}
-            }
+            for(LaunchableApps.App a:LaunchableApps.get(app).unique()){if(a.pkg.equals(self))continue;found.put(a.pkg,a.label);infos.put(a.pkg,a.info);}
             if(live)try{vpn.addAll(LiveTvProtection.vpnApps(app));}catch(RuntimeException ignored){}
             main.post(()->{if(gone)return;launchable.putAll(found);entries.putAll(infos);vpnApps.addAll(vpn);scanned=true;fill();});
         });

@@ -62,6 +62,7 @@ public class GuidedSetupClarityTest {
         PackageInfo pi=new PackageInfo();pi.packageName=pkg;ApplicationInfo ai=new ApplicationInfo();ai.packageName=pkg;ai.nonLocalizedLabel=label;ai.enabled=true;pi.applicationInfo=ai;spm.installPackage(pi);
         ComponentName main=new ComponentName(pkg,pkg+".Main");spm.addActivityIfNotPresent(main);
         for(String category:new String[]{Intent.CATEGORY_LEANBACK_LAUNCHER,Intent.CATEGORY_LAUNCHER}){IntentFilter f=new IntentFilter(Intent.ACTION_MAIN);f.addCategory(category);spm.addIntentFilterForActivity(main,f);}
+        LaunchableApps.forget();   // Robolectric sends no package broadcast
     }
     private ActivityController<FirstRunActivity> guideAt(String step){
         FirstRun.save(prefs(),FirstRun.at(FirstRun.startOver(),step));

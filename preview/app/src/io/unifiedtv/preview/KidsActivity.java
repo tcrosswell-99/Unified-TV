@@ -1,9 +1,6 @@
 package io.unifiedtv.preview;
 import android.content.ComponentName;
 import android.content.Intent;
-import android.content.pm.PackageManager;
-import android.content.pm.ResolveInfo;
-import android.os.Build;
 import android.provider.Settings;
 import java.util.*;
 
@@ -31,12 +28,12 @@ public final class KidsActivity extends GlassScreen {
         group("Apps for Kids");card();
         text("In Kids, Unified TV opens only the apps switched on here, from Home, Apps, voice and everywhere else. Netflix, Disney+ and others have their own kids profiles: choose those inside each app.",16);
         Set<String> approved=KidsPolicy.apps(prefs.getString(KidsPolicy.APPS_PREF,""));
-        String room=prefs.getString("room",Build.MANUFACTURER.toLowerCase(Locale.ROOT).contains("sony")?"sony":"tcl");
+        String room=HouseholdSettings.room(prefs);
         if("sony".equals(room))app("Xbox (HDMI)","xbox",approved);
         if("frame".equals(room))app("Samsung TV Plus","tvplus",approved);
-        PackageManager pm=getPackageManager();Map<String,String> apps=new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
-        for(String category:new String[]{Intent.CATEGORY_LEANBACK_LAUNCHER,Intent.CATEGORY_LAUNCHER})
-            for(ResolveInfo r:pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(category),0)){if(r.activityInfo==null||r.activityInfo.packageName.equals(getPackageName()))continue;String label=DockLabels.shown(r.activityInfo.packageName,String.valueOf(r.loadLabel(pm)));if(!apps.containsValue(r.activityInfo.packageName))apps.put(label+"\u0000"+r.activityInfo.packageName,r.activityInfo.packageName);}
+        Map<String,String> apps=new TreeMap<>(String.CASE_INSENSITIVE_ORDER);String self=getPackageName();
+        // Each app once, by its first launcher entry (TV first), as before.
+        for(LaunchableApps.App a:LaunchableApps.get(this).unique()){if(a.pkg.equals(self))continue;apps.put(DockLabels.shown(a.pkg,a.label)+"\u0000"+a.pkg,a.pkg);}
         for(Map.Entry<String,String> e:apps.entrySet())app(e.getKey().substring(0,e.getKey().indexOf('\u0000')),e.getValue(),approved);
 
         group("Kids app guard");card();
