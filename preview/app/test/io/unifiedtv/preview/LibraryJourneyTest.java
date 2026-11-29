@@ -147,7 +147,7 @@ public class LibraryJourneyTest {
             assertNull("Kids don't get the folders button",button(a,"Your folders"));
         }
         LibraryIndex.clear(app);store.forget(KidsPolicy.STORE);
-        try(var c=Robolectric.buildActivity(DlnaLibraryActivity.class).setup()){idle();assertTrue(says(c.get(),KidsPolicy.ASK_ADULT));}
+        try(var c=Robolectric.buildActivity(DlnaLibraryActivity.class).setup()){DlnaLibraryActivity a=c.get();until("Kids are asked to fetch an adult",()->says(a,KidsPolicy.ASK_ADULT));}
     }
     // Old "setup" requests (Settings, Launch) open the glass sheet, never a full-screen page.
     @Test public void setupRequestsOpenTheGlassSheet(){

@@ -43,7 +43,8 @@ final class Posters {
      * The one line on Home's row and in the library when there is no key (owner's TCL, build run 99: a reinstall had lost
      * it, and a row of plain cards needs saying why). OK on it opens that setting. Adults only.
      */
-    static final String ROW_HINT="No posters yet — add your free TMDB key: Settings > Library & Media > Film posters (set up on your phone)";
+    /** The same words as the Library's own line (DlnaLibraryActivity.COVERS_HINT), so Home and the Library agree. */
+    static final String ROW_HINT=DlnaLibraryActivity.COVERS_HINT;
     /** After TMDB refused the key, or couldn't be reached: lookups wait this long (or until the key changes). */
     static final long REFUSED_PAUSE_MS=10*60_000L,OFFLINE_PAUSE_MS=30_000L;
     /** The last TMDB request's result, for Owner diagnostics. */

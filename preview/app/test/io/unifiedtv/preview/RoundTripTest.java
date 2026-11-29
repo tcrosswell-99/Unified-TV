@@ -179,6 +179,8 @@ public class RoundTripTest {
     @Test public void airPlayReadyShowsHowToConnectAndOpensNothing() {
         install(AIRPIN, AIRPIN + ".MainActivity", "AirPin LITE");
         AirPlayReceiver.ready = true; AirPlayReceiver.advertisedAs = "Living Room TV";
+        // Home's own background check must agree, or it can set ready=false mid-test (it found nothing on the build machine).
+        AirPlayReceiver.probeForTests = c -> "Living Room TV";
         try (ActivityController<UnifiedPreviewActivity> c = Robolectric.buildActivity(UnifiedPreviewActivity.class).setup()) {
             Activity a = c.get(); Shadows.shadowOf(a).getNextStartedActivity();
             assertNull(AirPlayStart.press(a, AIRPIN)); idle(10);
