@@ -186,13 +186,59 @@ final class HubBuilder {
     static String musicPackage(SharedPreferences p,String profile,Map<String,String> launchable){
         String e=load(p,profile).preferred(AppCatalogue.MUSIC);return e.isEmpty()?null:AppCatalogue.installedPackage(AppCatalogue.entry(e),launchable);
     }
-    /** Photo folders chosen for My Photos (0 when none, or when they can't be read). */
-    static int photoFolders(android.content.Context c){
-        try{JSONArray r=new Vault(c).read("photos").optJSONArray("roots");return r==null?0:r.length();}catch(Exception e){return 0;}
+    // --- Set up or not: one place for each answer. Worked out off the main thread from the encrypted store, and remembered
+    // as a plain number in preferences (never a key, an address or a token), so Settings and the guided setup draw at once
+    // from the last answer and check again on a worker (HomeShelf.known is the library's own, per profile).
+    /** The answers kept: Home Assistant set up, photo folders chosen, a film poster key, an API-Football key, a media server
+     *  set up, a fixtures calendar chosen; {@link #LIBRARY} is HomeShelf's per-profile answer. */
+    static final String HA="homeAssistant",PHOTOS="photoFolders",POSTERS="filmPosters",FOOTBALL_KEY="footballKey",MEDIA="mediaServer",CALENDAR="calendar",LIBRARY="library";
+    /** Plain preference prefix: a count, or 1 and 0 for yes and no. */
+    static final String KNOWN="setup.known.";
+    private static SharedPreferences prefs(android.content.Context c){return c.getSharedPreferences(HouseholdSettings.PREFS,0);}
+    /** The last answer, or null when not known yet. A preference read only: for the main thread. */
+    static Integer known(SharedPreferences p,String what){
+        try{
+            if(HA.equals(what)){Boolean t=SettingsActivity.haForTests;if(t!=null)return t?1:0;}
+            if(LIBRARY.equals(what)){Boolean b=HomeShelf.known(p);return b==null?null:b?1:0;}
+            return p.contains(KNOWN+what)?p.getInt(KNOWN+what,0):null;
+        }catch(RuntimeException e){return null;}
     }
-    /** Home Assistant is set up (an address and a sign-in saved); SettingsActivity.haForTests stands in for the keystore in tests. */
+    /** Keeps an answer (only when it changed). Set where the answer changes too, so the next drawing is right at once. */
+    static void remember(android.content.Context c,String what,int value){
+        try{SharedPreferences p=prefs(c);String k=KNOWN+what;if(!p.contains(k)||p.getInt(k,0)!=value)p.edit().putInt(k,value).apply();}
+        catch(RuntimeException ignored){/* worked out again next time */}
+    }
+    /** Connections forgotten (Privacy &amp; Data's reset): every answer is worked out again before it is relied on. */
+    static void forgetKnown(android.content.Context c){
+        try{SharedPreferences.Editor e=prefs(c).edit();for(String w:new String[]{HA,PHOTOS,POSTERS,FOOTBALL_KEY,MEDIA,CALENDAR})e.remove(KNOWN+w);e.apply();}
+        catch(RuntimeException ignored){/* worked out again next time */}
+        HomeShelf.forgetKnown(c);
+    }
+    /** Off the main thread: the answers asked for, worked out again from the encrypted store and remembered. */
+    static void check(android.content.Context c,java.util.Collection<String> what){
+        for(String w:what)switch(w){
+            case HA:homeAssistant(c);break;
+            case PHOTOS:photoFolders(c);break;
+            case POSTERS:TmdbKey.saved(c);break;
+            case FOOTBALL_KEY:remember(c,FOOTBALL_KEY,FixtureFeed.apiConfigured(c)?1:0);break;
+            case MEDIA:{boolean ready;try{ready=MediaSources.library(c).ready;}catch(RuntimeException e){ready=false;}remember(c,MEDIA,ready?1:0);break;}
+            case CALENDAR:{boolean cal;try{cal=!new Vault(c).read("household").optString("calendar").isEmpty();}catch(Exception e){cal=false;}remember(c,CALENDAR,cal?1:0);break;}
+            case LIBRARY:HomeShelf.configured(c);break;
+            default:break;
+        }
+    }
+    /** Photo folders chosen for My Photos (0 when none, or when they can't be read). Off the main thread; remembered. */
+    static int photoFolders(android.content.Context c){
+        int n;try{JSONArray r=new Vault(c).read("photos").optJSONArray("roots");n=r==null?0:r.length();}catch(Exception e){n=0;}
+        remember(c,PHOTOS,n);return n;
+    }
+    /** Home Assistant is set up (an address and a sign-in saved); SettingsActivity.haForTests stands in for the keystore in
+     *  tests. Off the main thread; remembered. */
     static boolean homeAssistant(android.content.Context c){
         Boolean t=SettingsActivity.haForTests;if(t!=null)return t;
-        try{JSONObject o=new Vault(c).read("ha");return o.optBoolean("enabled")&&!o.optString("token").isEmpty();}catch(Exception e){return false;}
+        boolean yes;try{yes=homeAssistant(new Vault(c).read("ha"));}catch(Exception e){yes=false;}
+        remember(c,HA,yes?1:0);return yes;
     }
+    /** The rule itself, for a record already read: switched on, with a sign-in saved. */
+    static boolean homeAssistant(JSONObject ha){return ha!=null&&ha.optBoolean("enabled")&&!ha.optString("token").isEmpty();}
 }

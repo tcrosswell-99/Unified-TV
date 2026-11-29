@@ -32,6 +32,16 @@ public final class FirstRunActivity extends GlassScreen {
     private List<String> steps;
     /** When the TV turns on: the choice itself, as on the Settings page. */
     private TurnOnChoice.Flow wake;
+    /**
+     * Set up or not (HubBuilder.known): each step draws at once from the remembered answers it shows, and a worker checks
+     * them again in the encrypted store; the step is drawn again only if one changed. The media server's name is read on
+     * the same worker and put into its line in place. Nothing from the encrypted store is read on the main thread.
+     */
+    private final java.util.Map<String,Integer> drawnFrom=new java.util.HashMap<>();
+    private final java.util.concurrent.ExecutorService checks=java.util.concurrent.Executors.newSingleThreadExecutor();
+    private boolean checking,checkAgain;
+    /** The media server's name, once read this visit (null until then), and the line that shows it. */
+    private String serverName;private TextView serverLine;
 
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
@@ -49,6 +59,7 @@ public final class FirstRunActivity extends GlassScreen {
     }
     /** Drawn on every return, so Build My TV's or the library's progress shows as soon as the household comes back. */
     @Override protected void onResume(){super.onResume();if(isFinishing())return;if(FirstRun.TURN_ON.equals(step))wake.resumed();show();}
+    @Override protected void onDestroy(){checks.shutdownNow();super.onDestroy();}
     @Override protected void onSaveInstanceState(Bundle out){super.onSaveInstanceState(out);out.putString("step",step);}
     String step(){return step;}
 
@@ -77,7 +88,7 @@ public final class FirstRunActivity extends GlassScreen {
     // Owner, TCL build run 99: each step's first line says what to do, or that there is nothing to do; nothing that only
     // informs can be focused, so a row never looks like a task when it isn't one.
     private void show(){
-        demo=null;
+        demo=null;serverLine=null;drawnFrom.clear();
         if(isFinishing())return;
         String sub=only!=null?"One part of the guided setup":"Step "+(steps.indexOf(step)+1)+" of "+steps.size()+" · optional";
         switch(step){
@@ -88,7 +99,33 @@ public final class FirstRunActivity extends GlassScreen {
             case FirstRun.FINISH:finishPage(sub);break;
             default:welcome(sub);break;
         }
+        check();
     }
+    /** A remembered answer as this step shows it (0 until known), noted so the worker's check can tell if it changed. */
+    private int known(String what){Integer v=HubBuilder.known(prefs,what);int n=v==null?0:v;drawnFrom.put(what,n);return n;}
+    /** "set up from <server>": the server's name once the worker has read it; until then the plain words. */
+    private String from(){return serverName==null?"":" from "+serverName;}
+    private void check(){
+        if(drawnFrom.isEmpty())return;
+        if(checking){checkAgain=true;return;}
+        checking=true;android.content.Context app=getApplicationContext();java.util.Set<String> asked=new java.util.HashSet<>(drawnFrom.keySet());
+        try{checks.execute(()->{
+            HubBuilder.check(app,asked);
+            String name=null;
+            if(asked.contains(HubBuilder.LIBRARY)){Integer lib=HubBuilder.known(app.getSharedPreferences(HouseholdSettings.PREFS,0),HubBuilder.LIBRARY);
+                if(lib!=null&&lib>0)try{name=MediaSources.name(app,MediaSources.library(app));}catch(RuntimeException ignored){}}
+            String n=name;runOnUiThread(()->checked(n));});}
+        catch(java.util.concurrent.RejectedExecutionException closed){checking=false;}
+    }
+    private void checked(String name){
+        checking=false;if(isFinishing()||isDestroyed())return;
+        boolean again=checkAgain;checkAgain=false;
+        if(name!=null&&!name.equals(serverName)){serverName=name;if(serverLine!=null)serverLine.setText(serverWords());}
+        for(java.util.Map.Entry<String,Integer> e:drawnFrom.entrySet()){Integer v=HubBuilder.known(prefs,e.getKey());if((v==null?0:v)!=e.getValue()){show();return;}}
+        if(again)check();
+    }
+    /** The line that names the media server, on whichever step shows it. */
+    private String serverWords(){return FirstRun.LIBRARY.equals(step)?"Your Films & TV is set up"+from()+". Nothing to do: press Next.":"Films & TV: set up"+from();}
     private void welcome(String sub){
         page("Welcome to Unified TV",sub);card();
         text("Press Start for a short tour: your remote, your apps, and your films and TV. Or skip it and go straight to Home.",18);
@@ -122,8 +159,8 @@ public final class FirstRunActivity extends GlassScreen {
     }
     private void library(String sub){
         page("Your films and TV",sub);card();
-        boolean ready=HomeShelf.configured(this);
-        if(ready){text("Your Films & TV is set up from "+MediaSources.name(this,MediaSources.library(this))+". Nothing to do: press Next.",18);
+        boolean ready=known(HubBuilder.LIBRARY)>0;
+        if(ready){serverLine=text(serverWords(),18);
             row("Change the media server or folders",null,true,this::findServer);}
         else{text("Have films and TV on a home media server, such as a NAS? Press Find my media server. If not, press Next.",18);
             text("Unified TV looks for it on your home network. You never type an address. Home works without one, and you can set it up later in Library & Media.",15);
@@ -155,10 +192,10 @@ public final class FirstRunActivity extends GlassScreen {
         group("Set up in this guide");card();
         AppCatalogue.Entry music=AppCatalogue.entry(HubBuilder.load(prefs,Profiles.current(prefs)).preferred(AppCatalogue.MUSIC));
         if(music!=null)text("Music: "+music.name,15);
-        text("Films & TV: "+(HomeShelf.configured(this)?"set up from "+MediaSources.name(this,MediaSources.library(this)):SKIPPED),15);
-        int photos=HubBuilder.photoFolders(this);
+        if(known(HubBuilder.LIBRARY)>0)serverLine=text(serverWords(),15);else text("Films & TV: "+SKIPPED,15);
+        int photos=known(HubBuilder.PHOTOS);
         text("Photos: "+(photos>0?(photos==1?"1 folder chosen":photos+" folders chosen"):SKIPPED),15);
-        text("Smart home: "+(HubBuilder.homeAssistant(this)?"Home Assistant is set up":SKIPPED),15);
+        text("Smart home: "+(known(HubBuilder.HA)>0?"Home Assistant is set up":SKIPPED),15);
         if(steps.contains(FirstRun.TURN_ON))text(TurnOnChoice.summary(this),15);
         column=body;
         text("Run any of this again from Settings > Updates & About > Guided setup.",15);

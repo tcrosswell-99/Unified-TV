@@ -152,6 +152,8 @@ public class FootballSettingsJourneyTest {
         FixtureFeed.saveTeam(RuntimeEnvironment.getApplication(),new Fixtures.Team("sdb:133616","Tottenham Hotspur","TOT",0xFF132257,0xFFFFFFFF,Fixtures.Sport.FOOTBALL,null,""));
         try(var c=Robolectric.buildActivity(SettingsActivity.class).setup()){
             SettingsActivity a=c.get();open(a,"Smart Home");
+            // The key was saved outside Settings: the remembered answer is checked off the main thread, then the page redrawn.
+            waitFor(a,"Remove the football key");
             assertNotNull(text(root(a),"API-Football: key saved · 0 of 100 requests used today"));assertNull(find(root(a),SetupPages.ADD_KEY));
             assertNotNull("says plainly why TheSportsDB is used",text(root(a),"TheSportsDB doesn't give API-Football's number for Tottenham Hotspur"));
             press(a,"Remove the football key");

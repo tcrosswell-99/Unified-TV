@@ -148,6 +148,8 @@ public class SettingsFoundationsJourneyTest {
         prefs().edit().putString(MediaSources.NAME,"Loft").commit();
         try(var c=Robolectric.buildActivity(SettingsActivity.class).setup()){
             SettingsActivity a=c.get();open(a,"Library & Media");
+            // Folders saved outside Settings: the remembered answer is checked off the main thread, then the rows drawn.
+            LibraryJourneyTest.until("the media server's rows",()->find(root(a),"Rescan the folders now")!=null);
             press(a,"When a film was left part-way: Ask each time");Shadows.shadowOf(dialog()).clickOnItem(1);idle();
             assertEquals(PlaybackPrefs.ALWAYS,prefs().getString(PlaybackPrefs.RESUME,""));assertNotNull(find(root(a),"When a film was left part-way: Always resume"));
             CheckBox auto=box(root(a),"Play the next episode automatically");assertFalse("off by default",auto.isChecked());auto.performClick();assertTrue(prefs().getBoolean(PlaybackPrefs.AUTOPLAY,false));

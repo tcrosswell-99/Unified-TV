@@ -21,7 +21,10 @@ import java.util.*;
  * quarters. Back (or Left with nothing further left) goes task → detail → root → closed; Home underneath still has the
  * Settings gear in focus. The overlay's states live in {@link SettingsOverlay}; the material in {@link SettingsGlass}.
  * A category whose integration isn't set up offers a short "Set up" entry instead of empty switches (SET-008), and a
- * control that can't work on this TV isn't shown (SET-003).
+ * control that can't work on this TV isn't shown (SET-003). Pages live in their own classes (AppearancePage, LibraryPage,
+ * SetupPages, LiveTvPage, DevicePage, PrivacyPage); this class keeps the sheet, its navigation and its building blocks.
+ * Nothing from the encrypted store is read on the main thread to draw a page: it draws from the remembered answers
+ * ({@link #yes}, HubBuilder.known) and a worker checks them, redrawing the page in place only if one changed.
  */
 public final class SettingsActivity extends Screen {
     static final String[] CATEGORIES={"Appearance & Home","Library & Media","Profiles & Family","Apps & Shortcuts","Notifications & Doorbell","Smart Home","Live TV & Network Protection","Connections & Devices","Privacy & Data","Updates & About"};
@@ -52,9 +55,7 @@ public final class SettingsActivity extends Screen {
     private final Button[] rows=new Button[CATEGORIES.length];
     private FrameLayout sheet;private View frost,glass;private LinearLayout header,body;private ScrollView scroll;private TextView hint;private String subtitle;
     private SharedPreferences prefs;
-    /** SET-093: a navigation change is previewed here and applied only on confirmation; null when there is none. */
-    private List<String> draftUtilities;
-    private SetupPages setup;private PrivacyPage privacy;private LibraryPage library;private DevicePage device;
+    private SetupPages setup;private PrivacyPage privacy;private LibraryPage library;private DevicePage device;private AppearancePage appearance;private LiveTvPage liveTv;
     /** The guided setup was opened from here: its row shows the new progress when the household comes back. */
     private boolean guidedSetupOpen;
     /** SET-025: a change being previewed (null when none), its countdown line, and the main-thread clock that ends it. */
@@ -80,7 +81,7 @@ public final class SettingsActivity extends Screen {
         if(state!=null)overlay.restore(start,state.getString("task"),state.getBoolean("wide",false),state.getInt("row",0));else if(start>=0)overlay.open(start);
         root.addView(sheet,new FrameLayout.LayoutParams(sheetWidth(),-1,Gravity.END));
         // Attach first, then focus: a view focused before it is in the window never becomes the window's focus.
-        setup=new SetupPages(this);privacy=new PrivacyPage(this);library=new LibraryPage(this);device=new DevicePage(this);
+        setup=new SetupPages(this);privacy=new PrivacyPage(this);library=new LibraryPage(this);device=new DevicePage(this);appearance=new AppearancePage(this);liveTv=new LiveTvPage(this);
         setContentView(root);render(false);landing();
         if(state==null)slideIn();
         // The notification's "Stop alerts" lands here, so stopping always asks for the adult PIN (owner exception to SET-053).
@@ -89,7 +90,7 @@ public final class SettingsActivity extends Screen {
         String asked=getIntent().getStringExtra("task");
         if(state==null&&asked!=null&&SetupPages.owns(asked))EditLock.ask(this,()->expandTask(asked));
     }
-    @Override protected void onDestroy(){if(setup!=null)setup.close();if(library!=null)library.close();clock.removeCallbacksAndMessages(null);super.onDestroy();}
+    @Override protected void onDestroy(){if(setup!=null)setup.close();if(library!=null)library.close();checks.shutdownNow();clock.removeCallbacksAndMessages(null);super.onDestroy();}
     /** Phone setup stops answering as soon as Settings leaves the screen; coming back shows a fresh code. */
     @Override protected void onStop(){if(setup!=null)setup.paused();if(preview!=null)revert(false);super.onStop();}
     @Override protected void onRestart(){super.onRestart();String t=overlay.task();if(overlay.page()==SettingsOverlay.Phase.TASK&&t!=null&&t.startsWith("phone-"))refresh();}
@@ -100,10 +101,13 @@ public final class SettingsActivity extends Screen {
     PrivacyPage privacy(){return privacy;}
     boolean linksChecked(){return links!=null&&!linksChecking;}
 
+    /** The household's settings, for the pages. */
+    SharedPreferences prefs(){return prefs;}
+
     // --- Material, size and motion (module 13 §A tokens, at 1080p and scaled to this screen)
     int px(float at1080){return Math.round(at1080*unit);}
     /** Sizes follow the TV's own font scale and the household's Text size (SET-073). */
-    private float textPx(float at1080){return at1080*unit*getResources().getConfiguration().fontScale*Accessibility.scale(prefs);}
+    float textPx(float at1080){return at1080*unit*getResources().getConfiguration().fontScale*Accessibility.scale(prefs);}
     private float shadow(){return px(28);}
     private boolean calm(){return prefs.getBoolean("reduceMotion",false)||!android.animation.ValueAnimator.areAnimatorsEnabled();}
     private boolean solid(){return prefs.getBoolean("opaque",false)||strong();}
@@ -149,7 +153,9 @@ public final class SettingsActivity extends Screen {
     // --- Pages
     /** Builds the header and body for where the overlay is; motion glides the new content in. */
     private void render(boolean motion){
-        if(setup!=null)setup.showing(overlay.page()==SettingsOverlay.Phase.TASK?overlay.task():null);
+        String showing=overlay.page()==SettingsOverlay.Phase.TASK?overlay.task():null;
+        if(setup!=null)setup.showing(showing);if(device!=null)device.showing(showing);
+        drawnFrom.clear();
         applyWidth(motion);header.removeAllViews();body.removeAllViews();Arrays.fill(rows,null);column=body;
         int c=overlay.category();previewLine=null;
         if(preview!=null&&overlay.page()!=SettingsOverlay.Phase.ROOT)previewCard();
@@ -160,6 +166,7 @@ public final class SettingsActivity extends Screen {
         }
         for(int i=body.getChildCount()-1;i>=0;i--){View v=body.getChildAt(i);if(v instanceof LinearLayout&&((LinearLayout)v).getChildCount()==0)body.removeViewAt(i);}
         column=body;
+        checkAnswers();
         if(motion){scroll.scrollTo(0,0);if(!calm()){body.setAlpha(0);body.setTranslationX(px(24));body.animate().alpha(1).translationX(0).setDuration(SettingsOverlay.CONTENT_MS).setInterpolator(new DecelerateInterpolator()).start();}}
     }
     private void root(){
@@ -176,26 +183,32 @@ public final class SettingsActivity extends Screen {
     private String status(int i){
         switch(i){
             case PROFILES:return Profiles.label(Profiles.current(prefs));
-            case LIBRARY:return HomeShelf.configured(this)?null:"Not set up";
+            // Remembered answers: "Not set up" only once it is known (never by guess); a worker checks them again.
+            case LIBRARY:return Boolean.FALSE.equals(knownYes(HubBuilder.LIBRARY))?"Not set up":null;
             case NOTIFICATIONS:return prefs.getBoolean(AlarmWatch.STOPPED,false)?"Alerts off":null;
-            case SMART_HOME:return haConfigured()?null:"Not set up";
+            case SMART_HOME:return Boolean.FALSE.equals(knownYes(HubBuilder.HA))?"Not set up":null;
             case LIVE_TV:return LiveTvProtection.opens(LiveTvProtection.now(this))?"Open":"Locked";
             default:return null;
         }
     }
     private void detail(int c){
         switch(c){
-        case APPEARANCE:appearance();break;
+        case APPEARANCE:appearance.build();break;
         case LIBRARY:
-            if(!HomeShelf.configured(this)){text(Profiles.kids(this)?"No Kids folders are chosen yet. An adult chooses them in Profiles & Family > Kids settings.":"No media library is set up yet. Unified TV looks for media servers on the home network; you never need to type an address.",17);
+            // The remembered answer (HomeShelf.known): not known yet draws the plain entry, which opens the same screen.
+            Boolean set=knownYes(HubBuilder.LIBRARY);
+            if(Boolean.FALSE.equals(set)){text(Profiles.kids(this)?"No Kids folders are chosen yet. An adult chooses them in Profiles & Family > Kids settings.":"No media library is set up yet. Unified TV looks for media servers on the home network; you never need to type an address.",17);
                 if(!Profiles.kids(this))button("Set up Your Films & TV",()->startActivity(new Intent(this,DlnaLibraryActivity.class).putExtra("setup",true)));}
-            else button("Your Films & TV",()->startActivity(new Intent(this,DlnaLibraryActivity.class).putExtra("setup",true)));
+            else if(set!=null||!Profiles.kids(this))button("Your Films & TV",()->startActivity(new Intent(this,DlnaLibraryActivity.class).putExtra("setup",true)));
             button("Media server accounts",()->new AlertDialog.Builder(this).setTitle("Media account").setItems(new String[]{"Adults","Kids"},(d,n)->connection(n==0?"media-adult":"media-child")).show());
             if(!Profiles.kids(this)){section("Film posters");
-                chevron(button("Film posters: "+(TmdbKey.saved(this)?"key saved":"not set up"),()->EditLock.ask(this,()->expandTask(PHONE_TMDB))));
+                chevron(button("Film posters: "+(yes(HubBuilder.POSTERS)?"key saved":"not set up"),()->EditLock.ask(this,()->expandTask(PHONE_TMDB))));
                 text("Posters and film details from TMDB, with your own free key. You add it on your phone.",15);library.pictures();section("About the library");}
             text("Library opens from its own dock tile or by pressing Down on Home. Playback, resume and Kids limits stay on this TV.",16);
-            library.source();library.playback();library.favourites();restoreRow(LIBRARY);break;
+            // The media server's own rows (LibraryPage.source) only once one is known to be set up: it draws none for Kids or
+            // without one, and the check above redraws the page as soon as the answer is known.
+            if(!Profiles.kids(this)&&Boolean.TRUE.equals(set))library.source();
+            library.playback();library.favourites();restoreRow(LIBRARY);break;
         case PROFILES:profiles();restoreRow(PROFILES);break;
         case APPS:
             button("All apps",()->startActivity(new Intent(this,AppsActivity.class)));
@@ -209,13 +222,13 @@ public final class SettingsActivity extends Screen {
             dockRepair();restoreRow(APPS);break;
         case NOTIFICATIONS:notifications();quietHours();restoreRow(NOTIFICATIONS);break;
         case SMART_HOME:smartHome();break;
-        case LIVE_TV:liveTv();break;
+        case LIVE_TV:liveTv.build();break;
         case CONNECTIONS:
             connectivity();section("This TV");
             button("Picture, sound, network & Bluetooth",()->Launch.unlocked(this,new Intent(Settings.ACTION_SETTINGS),"Use the TV's own Settings"));
             text("These belong to the TV itself; Unified TV opens them and changes nothing there.",15);
             device.sound();device.remote();
-            section("AirPlay");airPlay();
+            section("AirPlay");device.airPlay();
             section("Voice");button("Ask your TV",()->startActivity(new Intent(this,VoiceActivity.class)));
             // SET-003: say only what this TV can do. Typing a request always works; speaking needs a speech service.
             text(Capabilities.shown(this,Capabilities.VOICE)?"Voice uses the TV's own speech provider only when you start it, and may use its cloud service."
@@ -228,7 +241,7 @@ public final class SettingsActivity extends Screen {
     }
     private String taskTitle(){if(SetupPages.owns(overlay.task()))return SetupPages.title(overlay.task());if(CAPABILITIES.equals(overlay.task()))return "What this TV can do";if(REMOTE_HELP.equals(overlay.task()))return "What the buttons do";return NAVIGATION.equals(overlay.task())?"Navigation & Shortcuts":APPEARANCE_ADVANCED.equals(overlay.task())?"Advanced appearance":EVENTS.equals(overlay.task())?"Event log":"Advanced";}
     private String taskSubtitle(){if(SetupPages.owns(overlay.task()))return SetupPages.subtitle(overlay.task());if(CAPABILITIES.equals(overlay.task()))return "Checked on this TV now";if(REMOTE_HELP.equals(overlay.task()))return "In Unified TV, on this TV";return NAVIGATION.equals(overlay.task())?"Utilities, and where Down lands":APPEARANCE_ADVANCED.equals(overlay.task())?"Restore the defaults":EVENTS.equals(overlay.task())?"The last 7 days, on this TV only":"Owner checks, for Adults";}
-    private void task(){String t=overlay.task();if(SetupPages.owns(t))setup.task(t);else if(CAPABILITIES.equals(t))device.capabilities();else if(REMOTE_HELP.equals(t))device.remoteHelp();else if(NAVIGATION.equals(t))navigation();else if(APPEARANCE_ADVANCED.equals(t))appearanceAdvanced();else if(EVENTS.equals(t))privacy.events();else advanced();}
+    private void task(){String t=overlay.task();if(SetupPages.owns(t))setup.task(t);else if(CAPABILITIES.equals(t))device.capabilities();else if(REMOTE_HELP.equals(t))device.remoteHelp();else if(NAVIGATION.equals(t))appearance.navigation();else if(APPEARANCE_ADVANCED.equals(t))appearance.advanced();else if(EVENTS.equals(t))privacy.events();else advanced();}
 
     // --- Navigation inside the sheet (module 13 §B; SET-GLASS-06)
     private void open(int c){if(overlay.open(c)){if(setup!=null)setup.entered(c);render(true);focusAt(0);}}
@@ -344,101 +357,9 @@ public final class SettingsActivity extends Screen {
         t.setTextSize(TypedValue.COMPLEX_UNIT_PX,textPx(size>=24?30:primary?25:21));t.setLineSpacing(0,1.18f);t.setPadding(px(12),px(8),px(12),px(8));t.setFocusable(false);column.addView(t);return t;
     }
 
-    // --- Appearance & Home (module 13 §C 01: Wallpaper, Dock & Icons, Ambient background, Clock, Readability, Advanced)
-    private void appearance(){
-        // Owner, 3 November 2026: one clear choice, at the top (launcher app only; the preview has no Home).
-        if(TurnOnChoice.offered(this)){
-            HomeTakeover.reconcile(this);   // OD-28: the TV's own Home turned back on outside Unified TV (TV settings, adb): tidy up
-            Button wake=button(TurnOnChoice.TITLE,()->{turnOnOpen=true;TurnOnChoiceActivity.open(this);});
-            String chip=TurnOnChoice.current(this).chip;
-            wake.setCompoundDrawablesRelative(null,null,new SettingsGlass.Trailing(chip,true,false,textPx(19)),null);wake.setCompoundDrawablePadding(px(16));
-            wake.setContentDescription(TurnOnChoice.TITLE+", "+chip);
-            text(TurnOnChoice.ROW_LINE,15);
-            // OD-31: the remote button that opens Unified TV lives on the same page; this row points to it.
-            Button remote=button(RemoteButton.TITLE,()->{turnOnOpen=true;TurnOnChoiceActivity.openButton(this);});
-            String state=RemoteButton.state(this).words;
-            remote.setCompoundDrawablesRelative(null,null,new SettingsGlass.Trailing(state,true,false,textPx(19)),null);remote.setCompoundDrawablePadding(px(16));
-            remote.setContentDescription(RemoteButton.TITLE+", "+state);}
-        section("Wallpaper");
-        button("Gallery & slideshow",()->startActivity(new Intent(this,GalleryActivity.class).putExtra("edit",true)));
-        wallpaper();
-        section("Dock & Icons");
-        // Dock size (SET-027, 6 or 8 icons): shrinking asks which tiles leave; they stay installed and in All apps.
-        button("Dock size: "+DockCapacity.label(DockCapacity.get(prefs,Profiles.current(prefs))),()->EditLock.ask(this,()->DockCapacity.choose(this,()->show(APPEARANCE))));
-        String key=DockLabels.key(Profiles.current(prefs)),labels=DockLabels.value(prefs.getString(key,DockLabels.FOCUSED_ONLY));
-        button("App label visibility: "+DockLabels.label(labels),()->{String[] names=new String[DockLabels.VALUES.length];int now=0;for(int i=0;i<names.length;i++){names[i]=DockLabels.label(DockLabels.VALUES[i]);if(DockLabels.VALUES[i].equals(labels))now=i;}
-            new AlertDialog.Builder(this).setTitle("App label visibility").setSingleChoiceItems(names,now,(d,n)->{prefs.edit().putString(key,DockLabels.VALUES[n]).apply();d.dismiss();show(APPEARANCE);}).setNegativeButton("Cancel",null).show();});
-        text(DockLabels.FOCUSED_ONLY.equals(labels)?"Only the app in focus is named, under its tile.":DockLabels.ALWAYS.equals(labels)?"Every app on Home is named under its tile.":"No names under the tiles; the app in focus is named above the dock.",15);
-        text("For "+Profiles.label(Profiles.current(prefs))+" only: each profile keeps its own choice. Tiles always show simple symbols, never names.",15);
-        section("Ambient background");
-        // Why Home's light isn't moving, in plain words, whenever it is still (the household's switches or the TV's own setting).
-        TextView[] still=new TextView[1];Runnable why=()->{String r=AmbientLayer.stillReason(prefs.getBoolean("stillBackground",false),prefs.getBoolean("reduceMotion",false),prefs.getBoolean("lightweight",false),AmbientLayer.tvAnimations());
-            still[0].setText(r==null?"":r);still[0].setVisibility(r==null?View.GONE:View.VISIBLE);};
-        toggle("Reduce motion","reduceMotion",on->{why.run();restyle();});toggle("Keep the Home background still","stillBackground",on->why.run());toggle("Lightweight rendering","lightweight",on->{why.run();restyle();});
-        // SET-022: intensity (standard or subtle) and colour (the app in focus, or neutral); Home behind the sheet shows each at once (HomePreview).
-        ambientChoice("Intensity",AmbientMesh.INTENSITY,AmbientMesh.STANDARD,AmbientMesh.INTENSITIES,AmbientMesh::intensityLabel);
-        ambientChoice("Colour",AmbientMesh.COLOUR,AmbientMesh.FOLLOW,AmbientMesh.COLOURS,AmbientMesh::colourLabel);
-        still[0]=text("",15);why.run();
-        section("Clock");
-        String zone=prefs.getString(HouseholdSettings.ZONE,"");
-        button("Time zone: "+(zone.isEmpty()?"Follow this TV ("+java.time.ZoneId.systemDefault().getId()+")":zone),this::chooseZone);
-        text("The clock is "+(HouseholdSettings.twentyFour(this)?"24-hour":"12-hour")+", following this TV's own setting; words and dates follow its language.",15);
-        section("Readability");
-        String size=Accessibility.size(prefs.getString(Accessibility.TEXT_SIZE,Accessibility.NORMAL));
-        button("Text size: "+Accessibility.label(size),()->{String[] names=new String[Accessibility.SIZES.length];for(int i=0;i<names.length;i++)names[i]=Accessibility.label(Accessibility.SIZES[i]);
-            new AlertDialog.Builder(this).setTitle("Text size").setSingleChoiceItems(names,Arrays.asList(Accessibility.SIZES).indexOf(size),(d,n)->{d.dismiss();String next=Accessibility.SIZES[n];
-                prefs.edit().putString(Accessibility.TEXT_SIZE,next).apply();previewed(Accessibility.TEXT_SIZE,size,next);restyle();}).setNegativeButton("Cancel",null).show();});
-        text("Settings, setup and the names under Home's tiles. A new size goes back by itself after "+PreviewRevert.SECONDS+" seconds unless you keep it.",15);
-        toggle("High contrast","highContrast",on->{previewed("highContrast",!on,on);restyle();});toggle("Reduce transparency","opaque",on->{previewed("opaque",!on,on);restyle();});
-        toggle("Longer on-screen times",Accessibility.LONGER,false,on->{});
-        text("Doorbell, person and reminder messages, and the doorbell camera, stay twice as long.",15);
-        section("Home navigation");
-        taskRow("Navigation & Shortcuts",NAVIGATION,true,draftUtilities==null?null:"Preview");
-        // The launcher app's Home button rows (Android's own choice, Take over, Return, OD-23) live only in When the TV turns on.
-        if(!TurnOnChoice.offered(this)){section("Home button");text("This is the Unified TV preview. It never changes the Home button; the separate Unified TV app can.",15);}
-        section("Advanced appearance");
-        taskRow("Advanced appearance",APPEARANCE_ADVANCED,false,null);
-    }
     /** Reduce motion, transparency, contrast or lightweight changed: the sheet and its rows follow at once (posted, so a
      *  switch is never removed while its own click is still running). */
     void restyle(){material();body.post(()->{if(overlay.acceptsInput()&&!overlay.atRoot())show(overlay.category());});}
-    private void appearanceAdvanced(){
-        restoreRow(APPEARANCE);
-        text("Only Unified TV's own look changes. The TV's picture settings and its own screen protection are never touched.",15);
-    }
-    /** SET-090–093, a wider task: utilities shown, hidden or moved in a preview; nothing changes on Home until "Apply". */
-    private void navigation(){
-        text("Up: the utilities · Down: your films and TV · Left and Right: along a row · Back: the dock. These directions are fixed.",15);
-        List<String> saved=HomeUtilities.order(prefs.getString(HomeUtilities.PREF,""));
-        text("Utilities, left to right: "+names(saved),16);
-        if(draftUtilities!=null&&!draftUtilities.equals(saved)){
-            text("Preview (not applied yet): "+names(draftUtilities),16);
-            button("Apply navigation changes",()->{prefs.edit().putString(HomeUtilities.PREF,HomeUtilities.write(draftUtilities)).apply();draftUtilities=null;note("Saved. Home uses the new order.");show(APPEARANCE);});
-            button("Discard changes",()->{draftUtilities=null;show(APPEARANCE);});
-        }
-        button("Change utilities",this::utilities);
-        String landing=prefs.getString(HomeUtilities.LANDING,"continue");
-        button("Down lands on: "+("first".equals(landing)?"The first title":"Continue Watching, when there is one"),()->new AlertDialog.Builder(this).setTitle("Down from the dock lands on").setItems(new String[]{"Continue Watching, when there is one","The first title"},(d,n)->{prefs.edit().putString(HomeUtilities.LANDING,n==0?"continue":"first").apply();show(APPEARANCE);}).show());
-        button("Reset navigation to default",()->new AlertDialog.Builder(this).setTitle("Reset navigation?").setMessage("The utilities go back to AirPlay, NordVPN, voice and Settings, and Down lands on Continue Watching again. Nothing else changes.")
-            .setPositiveButton("Reset",(d,w)->{prefs.edit().remove(HomeUtilities.PREF).remove(HomeUtilities.LANDING).apply();draftUtilities=null;show(APPEARANCE);}).setNegativeButton("Cancel",null).show());
-        text("Items this TV doesn't have (AirPin LITE, NordVPN) are left out of Home. Settings always stays, so there is always a way back here.",15);
-    }
-    private static String names(List<String> order){List<String> n=new ArrayList<>();for(String id:order)n.add(HomeUtilities.name(id));return String.join(" · ",n);}
-    /** SET-090/093: show, hide or move one utility in a preview; nothing changes on Home until "Apply". */
-    private void utilities(){
-        List<String> base=draftUtilities!=null?draftUtilities:HomeUtilities.order(prefs.getString(HomeUtilities.PREF,""));
-        String[] rows=new String[HomeUtilities.DEFAULT.size()];
-        for(int i=0;i<rows.length;i++){String id=HomeUtilities.DEFAULT.get(i);rows[i]=HomeUtilities.name(id)+(base.contains(id)?"  ·  shown, place "+(base.indexOf(id)+1):"  ·  hidden")+(id.equals(HomeUtilities.SETTINGS)?" (always shown)":"");}
-        new AlertDialog.Builder(this).setTitle("Change utilities").setItems(rows,(d,n)->{String id=HomeUtilities.DEFAULT.get(n);
-            List<String> actions=new ArrayList<>();if(!id.equals(HomeUtilities.SETTINGS))actions.add(base.contains(id)?"Hide":"Show");if(base.contains(id)){actions.add("Move left");actions.add("Move right");}actions.add("Cancel");
-            new AlertDialog.Builder(this).setTitle(HomeUtilities.name(id)).setItems(actions.toArray(new String[0]),(d2,m)->{String a=actions.get(m);
-                if(a.equals("Hide")||a.equals("Show"))draftUtilities=HomeUtilities.toggle(base,id);else if(a.equals("Move left"))draftUtilities=HomeUtilities.move(base,id,-1);else if(a.equals("Move right"))draftUtilities=HomeUtilities.move(base,id,1);
-                show(APPEARANCE);}).show();}).show();
-    }
-    private void chooseZone(){
-        List<String> zones=HouseholdSettings.zones(java.time.ZoneId.getAvailableZoneIds());zones.add(0,"Follow this TV");
-        new AlertDialog.Builder(this).setTitle("Time zone").setItems(zones.toArray(new String[0]),(d,n)->{if(n==0)prefs.edit().remove(HouseholdSettings.ZONE).apply();else prefs.edit().putString(HouseholdSettings.ZONE,zones.get(n)).apply();show(APPEARANCE);}).show();
-    }
 
     // --- Profiles & Family
     private void profiles(){
@@ -458,7 +379,8 @@ public final class SettingsActivity extends Screen {
     }
 
     // --- Notifications & Doorbell
-    private boolean haConfigured(){Boolean t=haForTests;if(t!=null)return t;try{org.json.JSONObject ha=new Vault(this).read("ha");return ha.optBoolean("enabled")&&!ha.optString("token").isEmpty();}catch(Exception e){return false;}}
+    /** Home Assistant is set up: the remembered answer (HubBuilder.HA; haForTests in tests), checked again on a worker. */
+    private boolean haConfigured(){return yes(HubBuilder.HA);}
     private void notifications(){
         boolean ha=haConfigured();
         AlarmWatch.State alarms=AlarmWatch.state(prefs.getBoolean(AlarmWatch.SHOWN,true),prefs.getBoolean(AlarmWatch.STOPPED,false),ha,prefs.getInt(AlarmWatch.DETECTORS,-1));
@@ -496,42 +418,6 @@ public final class SettingsActivity extends Screen {
 
     // --- Smart Home (SetupPages: Home Assistant status first, set up on the phone; football; Advanced in the sheet)
     private void smartHome(){setup.smartHome();}
-
-    /** An installed app's name, else its package. */
-    private String appLabel(String pkg){try{android.content.pm.PackageManager pm=getPackageManager();return String.valueOf(pm.getApplicationLabel(pm.getApplicationInfo(pkg,0)));}catch(Exception e){return pkg;}}
-    // --- Live TV & Network Protection (OD-26 as amended 3 November 2026: Live TV opens when a VPN is connected; not a kill switch)
-    private void liveTv(){
-        String live=LiveTvProtection.livePackage(this);LiveTvProtection.State state=LiveTvProtection.now(this);
-        TextView word=text("Live TV: "+LiveTvProtection.word(state),20);word.setFocusable(false);
-        text(LiveTvProtection.message(state),16);
-        // The household's Live TV app (DockPicker.LIVE_PREF; owner's Sony: ReamSmartz wasn't identified): Automatic keeps
-        // Unified TV's own recognition; a choice is what the gate, the safety net and the cover treat as Live TV.
-        String chosen=prefs.getString(DockPicker.LIVE_PREF,"");
-        chevron(button("Live TV app: "+(chosen.isEmpty()?DockPicker.AUTOMATIC:appLabel(chosen)),()->EditLock.ask(this,()->AppPickerActivity.live(this,false))));
-        text(!chosen.isEmpty()?"Live TV opens "+appLabel(chosen)+", only when a VPN is connected.":live.isEmpty()?"No single Live TV app was recognised on this TV. Choose yours above.":"Recognised: "+appLabel(live),15);
-        button("Check again",()->{VpnGate.invalidate();show(LIVE_TV);});
-        button("NordVPN",()->VpnGate.show(this));
-        // OD-29: Unified TV runs NordVPN itself. The same page as holding OK on Home's shield (VpnActivity, the glass sidebar).
-        section("Unified TV's VPN");
-        boolean key=OwnVpn.saved(this);
-        text(key?OwnVpn.status(this):"Unified TV can run NordVPN itself, so one press on Home's shield connects or disconnects. It needs a NordVPN access token, added on your phone.",16);
-        if(key)chevron(button("VPN: "+(OwnVpn.on()?"On":"Off")+" · "+OwnVpn.countryWords(OwnVpn.chosen(this)),()->startActivity(new Intent(this,VpnActivity.class))));
-        else chevron(button("Add your NordVPN token on your phone",()->EditLock.ask(this,()->expandTask(PHONE_NORDLYNX))));
-        text(OwnVpn.LAN,15);
-        section("About Live TV and the VPN");
-        // NordVPN's own "Connected" notice (MediaWatch, NordCountry): only the country flag beside the shield; Live TV doesn't need it.
-        if(LocalDiscovery.nordVpn(this)&&!MediaWatch.granted(this)){
-            text("Allow notification access to show the country NordVPN is connected to, as a small flag beside the shield on Home. Live TV doesn't need it. The same access makes Now Playing work for Amazon Music.",15);
-            // Owner's TCL, build run 99: no notification-access screen. Then through the TV's debugging prompt, or a computer.
-            Intent screen=MediaWatch.accessScreen(this);
-            if(screen!=null)button("Allow notification access",()->Launch.unlocked(this,screen,"This TV doesn't offer notification access"));
-            else{if(NotificationAccessActivity.available(this))button(NotificationAccessActivity.DEBUG_ACCESS,()->NotificationAccessActivity.open(this));
-                text("This TV has no notification-access screen. From a computer with ADB instead: "+MediaWatch.pcCommand(this),14).setTypeface(android.graphics.Typeface.MONOSPACE);}
-        }
-        text(NordConnect.AUTO_TIP,15);
-        text(LiveTvProtection.RULE+" "+LiveTvProtection.COVERS+" "+LiveTvProtection.NOT_A_KILL_SWITCH,15);
-        if(!TurnOn.permitted(this))text("Covering Live TV needs \"Display over other apps\" for Unified TV in the TV's own settings. Without it, a notification says NordVPN disconnected and Live TV stays on screen.",15);
-    }
 
     // --- Updates & About
     private void about(){
@@ -579,65 +465,8 @@ public final class SettingsActivity extends Screen {
         if(DefaultHome.available(this))button(HomeTakeoverActivity.RETURN_TITLE,()->HomeTakeoverActivity.open(this,false));   // OD-28, asks the PIN itself
         if(DefaultHome.available(this)){Button original=button("Open original TV interface",()->EditLock.ask(this,this::original));original.setTextSize(TypedValue.COMPLEX_UNIT_PX,textPx(21));original.setMinHeight(0);original.setMinimumHeight(px(52));original.setAlpha(.85f);}
     }
-    /**
-     * Spec 7.1, OD-30: AirPlay through AirPin LITE. Setup happens in AirPin itself (its own start-at-boot setting); Unified TV
-     * only reports what it can confirm, in the same words as Home's AirPlay panel. Check again looks in place.
-     */
-    private void airPlay(){
-        String pkg=AirPlayReceiver.installed(this);
-        if(pkg==null){text("AirPlay from iPhone: install AirPin LITE from the TV's app store to receive AirPlay.",16);return;}
-        text(AirPlayStart.checking()?AirPlayStart.CHECKING:AirPlayReceiver.ready?AirPlayStart.readyWords(AirPlayReceiver.advertisedAs):AirPlayStart.NOT_RUNNING,16);
-        button(AirPlayStart.CHECK_AGAIN,()->{if(AirPlayStart.check(this,()->{if(on(CONNECTIONS,null))refresh();}))refresh();});
-        button("Open AirPin LITE",()->{String error=Launch.open(this,pkg,"AirPin LITE");if(error!=null&&!error.isEmpty())note(error);});
-        text(AirPlayStart.HOW_TO,15);
-    }
-    /**
-     * Spec 33: Settings → Appearance → Wallpaper. Artwork is bundled; the clock follows the picture (OD-03, OD-04). My Photos
-     * (docs/design/MY_PHOTOS.md) is offered to the adult profile only, after a privacy confirmation; Child sees Artwork.
-     */
-    private void wallpaper(){
-        SharedPreferences p=getSharedPreferences("unified-tv-preview",0);
-        String profile=p.getString("profile",WallpaperPolicy.ADULT);boolean adult=WallpaperPolicy.photosAllowed(profile);
-        String saved=WallpaperPolicy.source(p.getString("wallpaperSource",null)),source=WallpaperPolicy.sourceFor(saved,profile),clock=WallpaperPolicy.clock(p.getString("wallpaperClock",null));
-        int idle=WallpaperPolicy.idle(p.getInt("wallpaperIdle",-1)),slide=WallpaperPolicy.slide(p.getInt("wallpaperSlide",0));
-        text("Wallpaper: pictures and a clock when Home is left alone. Not Samsung Art Mode.",17);
-        String[] sources=adult?new String[]{"Artwork","My Photos","Off"}:new String[]{"Artwork","Off"};
-        button("Wallpaper: "+WallpaperPolicy.sourceLabel(source),()->choose("Wallpaper",sources,n->{String pick=sources[n];
-            if(pick.equals("My Photos"))EditLock.ask(this,this::myPhotos);else p.edit().putString("wallpaperSource",pick.equals("Off")?WallpaperPolicy.OFF:WallpaperPolicy.ARTWORK).apply();}));
-        if(WallpaperPolicy.PHOTOS.equals(saved)&&!adult)text("Kids shows Artwork, never personal photos.",16);
-        if(WallpaperPolicy.PHOTOS.equals(source)){
-            text(WallpaperPolicy.PHOTOS_LIMIT,16);
-            int chosen=0;try{org.json.JSONArray r=new Vault(this).read("photos").optJSONArray("roots");chosen=r==null?0:r.length();}catch(Exception ignored){}
-            button(chosen==0?"Choose photo folders":"Photo folders: "+chosen+" chosen",()->EditLock.ask(this,()->startActivity(new Intent(this,PhotoFoldersActivity.class))));
-            toggle("Keep a copy for when the NAS is off","wallpaperKeepPhotos",on->{if(!on)new Thread(()->new PhotoCache(new java.io.File(getNoBackupFilesDir(),"photos"),PhotoCache.LIMIT).clear(),"photo-cache").start();});
-            text("Copies stay on this TV only, up to about 200 MB. Without them, Artwork shows while the NAS is off.",15);
-        }
-        button("Clock: "+WallpaperPolicy.clockLabel(clock),()->choose("Clock",new String[]{WallpaperPolicy.clockLabel(WallpaperPolicy.AUTO),WallpaperPolicy.clockLabel(WallpaperPolicy.SIMPLE),WallpaperPolicy.clockLabel(WallpaperPolicy.NONE)},n->p.edit().putString("wallpaperClock",new String[]{WallpaperPolicy.AUTO,WallpaperPolicy.SIMPLE,WallpaperPolicy.NONE}[n]).apply()));
-        String[] idles=new String[WallpaperPolicy.IDLE_MINUTES.length];for(int i=0;i<idles.length;i++)idles[i]=WallpaperPolicy.idleLabel(WallpaperPolicy.IDLE_MINUTES[i]);
-        button("Start: "+WallpaperPolicy.idleLabel(idle).toLowerCase(java.util.Locale.ROOT),()->choose("Start the Wallpaper",idles,n->p.edit().putInt("wallpaperIdle",WallpaperPolicy.IDLE_MINUTES[n]).apply()));
-        String[] slides=new String[WallpaperPolicy.SLIDE_SECONDS.length];for(int i=0;i<slides.length;i++)slides[i]=WallpaperPolicy.slideLabel(WallpaperPolicy.SLIDE_SECONDS[i]);
-        button("Change picture every "+WallpaperPolicy.slideLabel(slide),()->choose("Change picture every",slides,n->p.edit().putInt("wallpaperSlide",WallpaperPolicy.SLIDE_SECONDS[n]).apply()));
-        if(!WallpaperPolicy.OFF.equals(source))button("Start Wallpaper now",()->startActivity(new Intent(this,WallpaperActivity.class)));
-    }
-    /** Spec 33.2.6: a clear local privacy confirmation before personal photos appear on a shared TV. */
-    private void myPhotos(){
-        new AlertDialog.Builder(this).setTitle("Show my photos on this TV?").setMessage("Only the folders you choose are shown, and only in Adults; Kids shows Artwork. Nothing is uploaded.\n\n"+WallpaperPolicy.PHOTOS_LIMIT)
-            .setPositiveButton("Show my photos",(d,w)->{getSharedPreferences("unified-tv-preview",0).edit().putString("wallpaperSource",WallpaperPolicy.PHOTOS).apply();
-                int chosen=0;try{org.json.JSONArray r=new Vault(this).read("photos").optJSONArray("roots");chosen=r==null?0:r.length();}catch(Exception ignored){}
-                if(chosen==0)startActivity(new Intent(this,PhotoFoldersActivity.class));if(overlay.category()==APPEARANCE)show(APPEARANCE);})
-            .setNegativeButton("Cancel",null).show();
-    }
-    private void choose(String title,String[] options,java.util.function.IntConsumer pick){
-        new AlertDialog.Builder(this).setTitle(title).setItems(options,(d,n)->{pick.accept(n);show(overlay.category());}).show();
-    }
-    /** SET-022: one Ambient background choice as a row ("Intensity: Standard"); OK lists the values, the choice saves at once. */
-    private void ambientChoice(String title,String key,String fallback,String[] values,java.util.function.Function<String,String> label){
-        String now=prefs.getString(key,fallback);if(!Arrays.asList(values).contains(now))now=fallback;
-        String[] names=new String[values.length];for(int i=0;i<values.length;i++)names[i]=label.apply(values[i]);int at=Arrays.asList(values).indexOf(now);
-        button(title+": "+label.apply(now),()->new AlertDialog.Builder(this).setTitle(title).setSingleChoiceItems(names,at,(d,n)->{prefs.edit().putString(key,values[n]).apply();d.dismiss();show(APPEARANCE);}).setNegativeButton("Cancel",null).show());
-    }
-    private void toggle(String name,String key){toggle(name,key,on->{});}
-    private void toggle(String name,String key,java.util.function.Consumer<Boolean> after){toggle(name,key,false,after);}
+    void toggle(String name,String key){toggle(name,key,on->{});}
+    void toggle(String name,String key,java.util.function.Consumer<Boolean> after){toggle(name,key,false,after);}
     /** Module 13 §D: one clear binary row; the label on the left, its state as a word (On/Off) on the right. */
     CheckBox toggle(String name,String key,boolean byDefault,java.util.function.Consumer<Boolean> after){
         CheckBox c=new CheckBox(this);c.setText(name);c.setButtonDrawable(null);c.setTextColor(SettingsGlass.textColours());c.setTextSize(TypedValue.COMPLEX_UNIT_PX,textPx(26));c.setGravity(Gravity.CENTER_VERTICAL|Gravity.START);
@@ -652,6 +481,8 @@ public final class SettingsActivity extends Screen {
         if(turnOnOpen){turnOnOpen=false;refresh();}}
     /** Back from When the TV turns on: the row's chip shows what is true now. */
     private boolean turnOnOpen;
+    /** When the TV turns on (or its remote button) is opening from Appearance &amp; Home: redraw on the way back. */
+    void turnOnOpening(){turnOnOpen=true;}
     /** Only one panel at a time (OnePanel): this sheet hides while a setup panel is open over it, and comes back after. */
     private final OnePanel panels=new OnePanel();
     @Override public void startActivityForResult(Intent intent,int code,Bundle options){
@@ -693,6 +524,42 @@ public final class SettingsActivity extends Screen {
     private void connection(String key){startActivity(new Intent(this,ServiceDiscoveryActivity.class).putExtra("key",key));}
     /** An adult is here behind the PIN: if Kids is on, the Kids guard lets system screens opened from here stay a while. */
     private void settingsPass(){KidsGuard.grantPass(this);}
+
+    // --- Remembered answers (HubBuilder.known; review of 7accc69: no encrypted-store read on the main thread to draw a page)
+    /** What this page was drawn from: each answer it asked for, as it showed it (-1 for "not known yet" where it says so). */
+    private final Map<String,Integer> drawnFrom=new HashMap<>();
+    /** Quick reads off the main thread (the remembered answers' check, Capabilities, a record for a dialog); never the network. */
+    private final java.util.concurrent.ExecutorService checks=java.util.concurrent.Executors.newSingleThreadExecutor();
+    private boolean checking,checkAgain;
+    private int shown(String what,boolean neutral){Integer v=HubBuilder.known(prefs,what);int s=v==null?(neutral?-1:0):v;drawnFrom.put(neutral?what+"?":what,s);return s;}
+    /** Yes once the last answer said so; no until it is known. Main thread: a preference read only. */
+    boolean yes(String what){return shown(what,false)>0;}
+    /** A remembered count (photo folders): 0 until it is known. */
+    int count(String what){return Math.max(0,shown(what,false));}
+    /** The last answer, or null when it isn't known yet (the page then says nothing either way). */
+    Boolean knownYes(String what){int s=shown(what,true);return s<0?null:s>0;}
+    /** After a drawing: the answers it used are checked off the main thread; the page is drawn again in place if one changed. */
+    private void checkAnswers(){
+        if(drawnFrom.isEmpty())return;
+        if(checking){checkAgain=true;return;}
+        checking=true;android.content.Context app=getApplicationContext();Set<String> asked=new HashSet<>();
+        for(String k:drawnFrom.keySet())asked.add(k.endsWith("?")?k.substring(0,k.length()-1):k);
+        try{checks.execute(()->{HubBuilder.check(app,asked);runOnUiThread(this::checked);});}
+        catch(java.util.concurrent.RejectedExecutionException closed){checking=false;}
+    }
+    private void checked(){
+        checking=false;boolean again=checkAgain;checkAgain=false;
+        if(isDestroyed()||!overlay.acceptsInput())return;
+        for(Map.Entry<String,Integer> e:drawnFrom.entrySet()){String k=e.getKey();boolean neutral=k.endsWith("?");
+            Integer v=HubBuilder.known(prefs,neutral?k.substring(0,k.length()-1):k);int now=v==null?(neutral?-1:0):v;
+            if(now!=e.getValue()){if(overlay.atRoot()){render(false);landing();}else show(overlay.category());return;}}
+        if(again)checkAnswers();
+    }
+    /** Work for a page off the main thread; its answer comes back on the main thread unless Settings has closed. */
+    <T> void offMain(java.util.concurrent.Callable<T> work,java.util.function.Consumer<T> done){
+        try{checks.execute(()->{T r;try{r=work.call();}catch(Exception e){return;}runOnUiThread(()->{if(!isDestroyed())done.accept(r);});});}
+        catch(java.util.concurrent.RejectedExecutionException closed){/* Settings has closed */}
+    }
 
     // --- SET-025 preview and revert
     /** A change that could make Settings unreadable or unusable is a preview: it goes back by itself unless kept. */
@@ -786,11 +653,19 @@ public final class SettingsActivity extends Screen {
     private void connectivity(){
         section("Connections");
         if(links==null&&!linksChecking)checkLinks();
-        List<Connectivity.Row> rows=links!=null?links:Connectivity.unchecked(this);
+        List<Connectivity.Row> rows=links!=null?links:unchecked();
         if(links==null)text("Internet and home network: checking…",17).setFocusable(false);
         for(Connectivity.Row r:rows){text(Connectivity.line(r),17).setFocusable(false);
             text(Connectivity.detail(r,r.lastOk>0?OwnerChecks.when(this,r.lastOk):null),15);}
         button(linksChecking?"Checking…":"Check again",()->{if(!linksChecking){links=null;checkLinks();show(CONNECTIONS);}});
+    }
+    /** Before the first check: what is known not to be set up, in Connectivity.unchecked's words, from the remembered
+     *  answers (Connectivity.unchecked itself reads the encrypted store). */
+    private List<Connectivity.Row> unchecked(){
+        List<Connectivity.Row> out=new ArrayList<>();
+        if(Boolean.FALSE.equals(knownYes(HubBuilder.MEDIA)))out.add(Connectivity.media(false,"",0));
+        if(Boolean.FALSE.equals(knownYes(HubBuilder.HA)))out.add(Connectivity.homeAssistant(null));
+        return out;
     }
     private void checkLinks(){
         linksChecking=true;android.content.Context app=getApplicationContext();

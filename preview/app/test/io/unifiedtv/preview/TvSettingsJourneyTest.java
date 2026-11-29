@@ -32,6 +32,12 @@ public class TvSettingsJourneyTest {
     private static boolean says(View v,String part){if(v instanceof TextView&&!(v instanceof Button)&&v.isShown()&&((TextView)v).getText().toString().contains(part))return true;if(v instanceof ViewGroup)for(int i=0;i<((ViewGroup)v).getChildCount();i++)if(says(((ViewGroup)v).getChildAt(i),part))return true;return false;}
     private static Button press(SettingsActivity a,String name){Button b=find(root(a),name);assertNotNull("row '"+name+"'",b);b.requestFocus();b.performClick();idle();return b;}
     private static void open(SettingsActivity a,String category){press(a,category);assertEquals(SettingsOverlay.Phase.DETAIL,a.overlay().page());}
+    /** Opens What this TV can do and waits for the worker that reads the TV (Capabilities.read runs off the main thread). */
+    private static void capabilities(SettingsActivity a){
+        press(a,"What this TV can do");long end=System.currentTimeMillis()+10_000;
+        while(!anyButton(root(a))){if(System.currentTimeMillis()>end)fail("the features were never read");try{Thread.sleep(5);}catch(InterruptedException e){throw new AssertionError(e);}idle();}
+    }
+    private static boolean anyButton(View v){if(v instanceof Button&&v.isShown())return true;if(v instanceof ViewGroup)for(int i=0;i<((ViewGroup)v).getChildCount();i++)if(anyButton(((ViewGroup)v).getChildAt(i)))return true;return false;}
     private static AlertDialog dialog(){AlertDialog d=ShadowAlertDialog.getLatestAlertDialog();assertNotNull("a dialog asks first",d);return d;}
     private static void ok(AlertDialog d){d.getButton(AlertDialog.BUTTON_POSITIVE).performClick();idle();}
     private static Capabilities.Facts preview(){Capabilities.Facts f=new Capabilities.Facts();f.sdk=30;f.release="11";f.outputs=true;return f;}
@@ -43,7 +49,7 @@ public class TvSettingsJourneyTest {
     @Test public void whatThisTvCanDoListsEveryFeatureByStateInsideTheSheet(){
         try(var c=Robolectric.buildActivity(SettingsActivity.class).setup()){
             SettingsActivity a=c.get();open(a,"Updates & About");
-            press(a,"What this TV can do");
+            capabilities(a);
             assertEquals(SettingsOverlay.Phase.TASK,a.overlay().page());assertEquals(SettingsActivity.CAPABILITIES,a.overlay().task());
             assertFalse("half the screen, like every Settings page",a.overlay().wide());
             assertTrue(says(root(a),"Never guessed from the TV's brand"));
@@ -63,7 +69,7 @@ public class TvSettingsJourneyTest {
     @Test public void aFeatureWithNoNextStepExplainsItself(){
         Capabilities.forTests=preview();
         try(var c=Robolectric.buildActivity(SettingsActivity.class).setup()){
-            SettingsActivity a=c.get();open(a,"Updates & About");press(a,"What this TV can do");
+            SettingsActivity a=c.get();open(a,"Updates & About");capabilities(a);
             press(a,"Frosted glass in Settings");
             AlertDialog d=dialog();assertEquals("Frosted glass in Settings",String.valueOf(Shadows.shadowOf(d).getTitle()));
             assertTrue(String.valueOf(Shadows.shadowOf(d).getMessage()).startsWith("Not available on this TV. Android 11"));
@@ -75,7 +81,7 @@ public class TvSettingsJourneyTest {
         f.liveState=LiveTvProtection.State.OPEN;f.livePackage="tv.example.live";f.haSaved=true;f.haConnected=true;f.footballKey=true;f.footballTeam=true;f.overlays=true;f.notificationAccess=true;f.kidsGuardAllowed=true;
         f.speech=true;f.microphone=true;f.exactOutput=true;f.reviewBuild=true;Capabilities.forTests=f;
         try(var c=Robolectric.buildActivity(SettingsActivity.class).setup()){
-            SettingsActivity a=c.get();open(a,"Updates & About");press(a,"What this TV can do");
+            SettingsActivity a=c.get();open(a,"Updates & About");capabilities(a);
             assertTrue(says(root(a),"Working"));
             for(Capabilities.State s:Capabilities.State.values())if(s!=Capabilities.State.AVAILABLE)assertFalse("no empty "+s.words+" group",says(root(a),s.words));
         }
