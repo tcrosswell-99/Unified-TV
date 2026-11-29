@@ -10,11 +10,9 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
-import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
@@ -156,7 +154,8 @@ public final class UnifiedPreviewActivity extends Activity {
     private static final class Item {
         final String id, name, pkg;
         final int top, bottom;
-        final Drawable icon;
+        /** The app's icon: resolved only for tiles placed on the dock (Preview.icon), never for every installed app. */
+        Drawable icon;
         /** For a dock tile without a mark of its own (DockGlyphs.app): its Android TV banner, else a high-density icon. */
         Drawable banner, crisp;
         Item(String id, String name, String pkg, int top, int bottom, Drawable icon) {
@@ -167,16 +166,17 @@ public final class UnifiedPreviewActivity extends Activity {
 
     private static final class Preview extends View {
         private static final int W = 1920, H = 1080;
-        private static final int WHITE = 0xFFFAFAFC;
-        private static final int MUTED = 0xFFC8CCD5;
+        private static final int WHITE = HomePaint.WHITE;
+        private static final int MUTED = HomePaint.MUTED;
         private static final long HOLD_MS = 550, BG_FADE_MS = 400, SHELF_MS = 320, TITLE_MS = 160, TILE_MS = 185;
         private Activity activity;
         private final SharedPreferences prefs;
         private final Handler handler = new Handler(Looper.getMainLooper());
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-        private final Paint outline = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint type = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
-        private final RectF rect = new RectF();
+        /** Home's stateless drawing (text, glass, cards, the notice, the badge, the pill's glyphs) and its reused paints. */
+        private final HomePaint hp = new HomePaint();
+        private final Paint paint = hp.paint, outline = hp.outline, type = hp.type, icon = hp.icon;
+        private final RectF rect = hp.rect;
+        private final Path glyph = hp.glyph;
         private final List<Item> installed = new ArrayList<>();
         private final List<Item> dock = new ArrayList<>();
         /** The profile's dock size (DockCapacity: 6 or 8) and the saved tiles beyond it, kept in order but not shown. */
@@ -247,9 +247,15 @@ public final class UnifiedPreviewActivity extends Activity {
             zone = HouseholdSettings.zone(activity); clockFormat = HouseholdSettings.clock(activity);
             alarmsOff = AlarmWatch.homeNotice(prefs.getBoolean(AlarmWatch.SHOWN, true), prefs.getBoolean(AlarmWatch.STOPPED, false));
             team = FixtureFeed.team(activity); track = FixtureFeed.track(activity);
+            matchNow();
         }
+        /**
+         * The pill again. AirPin LITE comes from the same scan as the dock (scanInstalled: by its own name, in the order
+         * AirPlayReceiver.installed reads them), not a second walk of every launchable app; Launch recognises a visit to it
+         * by the package recorded here.
+         */
         private void utilities() {
-            airPin = AirPlayReceiver.installed(activity);
+            airPin = scannedAirPin; if (airPin != null) AirPlayReceiver.packageSeen = airPin;
             nordVpn = false; for (Item x : installed) if (LiveTvProtection.NORDVPN.equals(x.pkg)) nordVpn = true;
             // OD-29: the shield is there with NordVPN's app installed, or once Unified TV can run NordVPN itself.
             List<String> next = HomeUtilities.items(HomeUtilities.order(prefs.getString(HomeUtilities.PREF, "")), airPin != null, nordVpn || OwnVpn.saved(activity));
@@ -302,14 +308,21 @@ public final class UnifiedPreviewActivity extends Activity {
          */
         private List<Fixtures.Fixture> fixtures = new ArrayList<>();
         private Fixtures.Team team; private org.json.JSONObject track = new org.json.JSONObject();
-        private FixturePolicy.Card matchday() { return FixturePolicy.first(fixtures, java.time.Instant.now(), zone, clockFormat, team, track); }
+        /**
+         * The matchday card, worked out when its inputs change (the minute, the fixtures, the household's clock and team:
+         * clockTick, the fixture callback, household()) and drawn as it is, never worked out per frame.
+         */
+        private FixturePolicy.Card match; private long matchMinute = -1;
+        private void matchNow() { match = FixturePolicy.first(fixtures, java.time.Instant.now(), zone, clockFormat, team, track); matchMinute = System.currentTimeMillis() / 60_000L; }
+        /** The card for this minute: again only when the minute has moved on since (Home paused under a sheet has no tick). */
+        private FixturePolicy.Card matchday() { if (System.currentTimeMillis() / 60_000L != matchMinute) matchNow(); return match; }
         private long fixtureFetched;
         private final java.util.concurrent.ExecutorService fixtureWorker=java.util.concurrent.Executors.newSingleThreadExecutor();
         private void fixture(){
             long now=System.currentTimeMillis();if(now-fixtureFetched<300000)return;fixtureFetched=now;
             try{fixtureWorker.execute(()->{
                 List<Fixtures.Fixture> found;try{found=FixtureFeed.refresh(activity.getApplicationContext());}catch(Exception e){found=new ArrayList<>();}   // unreachable: the last read, never a guess
-                final List<Fixtures.Fixture> result=found;final org.json.JSONObject moved=FixtureFeed.track(activity);handler.post(()->{fixtures=result;track=moved;invalidate();});
+                final List<Fixtures.Fixture> result=found;final org.json.JSONObject moved=FixtureFeed.track(activity);handler.post(()->{fixtures=result;track=moved;matchNow();invalidate();});
             });}catch(java.util.concurrent.RejectedExecutionException ignored){}
         }
         private final Runnable hold = () -> {
@@ -347,7 +360,8 @@ public final class UnifiedPreviewActivity extends Activity {
             if (!key.equals(scene)) {
                 if (!(fading && (now - fadeAt) < fadeMs() / 2 && formerScene != null)) formerScene = scene;
                 scene = key; fadeAt = fadeMs() == 0 ? 0 : now; aim(key, true);
-                if (!key.startsWith("poster:")) prefs.edit().putString("scene", lightKey(key)).apply();
+                // A4: the glass screens' scene, kept in memory as focus moves; written once when Home pauses (pause()).
+                if (!key.startsWith("poster:")) MaterialScene.scene(this, lightKey(key));
             }
             // The dock's title, halo and light change together (spec 32.6); a title's name waits for its scene.
             sceneTitle = title; titleHidden = false; titleAt = now + (fadeMs() == 0 || app(key) ? 0 : fadeMs() / 3);
@@ -370,16 +384,41 @@ public final class UnifiedPreviewActivity extends Activity {
             if (words.equals(spoken)) return;
             spoken = words; setContentDescription(words); announceForAccessibility(words);
         }
-        private boolean calm() { return prefs.getBoolean("reduceMotion", false); }
+        /**
+         * Rule 5: the settings Home reads as it draws, read once instead of on every frame (and the TV's maker never worked
+         * out per frame). Read again on every return to Home (refresh) and whenever any saved setting changes while Home
+         * can be seen (preview, before it decides what the change needs), so a change still shows at once.
+         */
+        private boolean highContrast, lightweight, reduceMotion, opaque, oled; private float textScale = 1;
+        /** Counts snapshots, so what is worked out from them (lightKey, the glass's scene) is worked out again after one. */
+        private int snapGen;
+        private void snapshot() {
+            highContrast = prefs.getBoolean("highContrast", false); lightweight = prefs.getBoolean("lightweight", false);
+            reduceMotion = prefs.getBoolean("reduceMotion", false); opaque = prefs.getBoolean("opaque", false);
+            oled = "sony".equals(prefs.getString("room", Build.MANUFACTURER.toLowerCase(Locale.ROOT).contains("sony") ? "sony" : "tcl"));
+            textScale = Accessibility.scale(prefs); snapGen++;
+        }
+        private boolean calm() { return reduceMotion; }
         private long lastKey = SystemClock.uptimeMillis();
         /** OLED care applies in the Sony room (spec 2, TV-SONY). */
-        private boolean oledRoom() { return "sony".equals(prefs.getString("room", Build.MANUFACTURER.toLowerCase(Locale.ROOT).contains("sony") ? "sony" : "tcl")); }
+        private boolean oledRoom() { return oled; }
         private float oledDim(long now) { return oledRoom() ? DayMood.oledDim(now - lastKey) : 0; }
-        private boolean light() { return prefs.getBoolean("lightweight", false); }
+        private boolean light() { return lightweight; }
         private long fadeMs() { return calm() ? 0 : light() ? 200 : BG_FADE_MS; }
         private static boolean app(String key) { return !key.equals("neutral") && !key.startsWith("poster:"); }
-        /** SET-022: an app scene's light as the household set it (the app's own colours or neutral, standard or subtle). */
-        private String lightKey(String key) { return app(key) ? AmbientMesh.lightId(key, prefs) : key; }
+        /**
+         * SET-022: an app scene's light as the household set it (the app's own colours or neutral, standard or subtle). The
+         * last two answers are kept until the next snapshot, so drawing asks the preferences nothing and makes no string.
+         */
+        private String lightKey(String key) {
+            if (!app(key)) return key;
+            if (lightGen != snapGen) { lightIn0 = lightIn1 = null; lightGen = snapGen; }
+            if (key.equals(lightIn0)) return lightOut0;
+            if (key.equals(lightIn1)) return lightOut1;
+            String out = AmbientMesh.lightId(key, prefs);
+            lightIn1 = lightIn0; lightOut1 = lightOut0; lightIn0 = key; lightOut0 = out; return out;
+        }
+        private String lightIn0, lightOut0, lightIn1, lightOut1; private int lightGen = -1;
         /** The clock changes on the minute: the next tick lands just after it, not up to a minute late. */
         private static long toNextMinute() { return 60_000L - System.currentTimeMillis() % 60_000L + 50; }
         /** onTrimMemory: see the activity's. Posters and scenes come back from Posters' disk cache when the shelf next opens. */
@@ -396,7 +435,7 @@ public final class UnifiedPreviewActivity extends Activity {
             coastLoading = true;
             try { shelfWorker.execute(() -> { Bitmap b = null;
                 try (InputStream in = activity.getAssets().open("unified-preview-coast.png")) { b = BitmapFactory.decodeStream(in); } catch (Exception ignored) { }
-                Bitmap loaded = b; handler.post(() -> { coastLoading = false; if (loaded != null && coast == null) { coast = loaded; MaterialScene.wallpaper(loaded); invalidate(); } }); });
+                Bitmap loaded = b; handler.post(() -> { coastLoading = false; if (loaded != null && coast == null) { coast = loaded; MaterialScene.wallpaper(loaded); warm(); invalidate(); } }); });
             } catch (java.util.concurrent.RejectedExecutionException e) { coastLoading = false; }
         }
         /**
@@ -425,6 +464,7 @@ public final class UnifiedPreviewActivity extends Activity {
             prefs = a.getSharedPreferences("unified-tv-preview", Context.MODE_PRIVATE);
             setFocusable(true);
             setFocusableInTouchMode(true);
+            snapshot();
             scanInstalled();
             loadDock();
             household(); utilities();
@@ -438,18 +478,18 @@ public final class UnifiedPreviewActivity extends Activity {
             int saved = prefs.getInt("focus", 0);
             focusFrom(saved);
             if(index>=0&&!blank){scene=dock.get(index).id;sceneTitle=dock.get(index).name;}
-            prefs.edit().putString("scene",lightKey(scene)).apply();
+            MaterialScene.scene(this,lightKey(scene));prefs.edit().putString("scene",lightKey(scene)).apply();
+            warm();   // after the coast picture: the neutral frame is made from it
             offerOnce();
             setContentDescription("Unified TV Home. Left and Right choose apps. Up reaches the utilities and Settings. Down reveals your films and TV. Hold OK to edit.");
-            outline.setStyle(Paint.Style.STROKE);
-            outline.setStrokeWidth(2);
         }
 
         void refresh() {
+            snapshot();
             handler.removeCallbacks(clockTick);handler.postDelayed(clockTick,toNextMinute());reloadCoast();
             fixtureFetched=0;fixture();
             if(moving)goBack();
-            installed.clear();dock.clear();scanInstalled();loadDock();household();utilities();
+            installed.clear();dock.clear();scanInstalled();loadDock();household();utilities();warm();
             focusFrom(prefs.getInt("focus",0));
             if(!shelf){scene=index<0||blank?"neutral":dock.get(index).id;sceneTitle=blank?DockLabels.ADD_LABEL:index<0?"":dock.get(index).name;titleHidden=false;titleAt=0;}
             aim(scene,false);
@@ -469,6 +509,7 @@ public final class UnifiedPreviewActivity extends Activity {
          * its geometry (a new dock size is drawn, not laid out), and nothing animates that the setting doesn't animate.
          */
         void preview(String key) {
+            snapshot();   // every key, before HomePreview decides what it needs: what Home reads as it draws is never stale
             int what = HomePreview.of(key);
             if (what == HomePreview.NONE || (savingDock && what == HomePreview.DOCK)) return;   // Home's own save: nothing to preview
             if (what == HomePreview.DOCK || what == HomePreview.ALL) reloadDock();
@@ -477,7 +518,8 @@ public final class UnifiedPreviewActivity extends Activity {
             if (what == HomePreview.LIGHT || what == HomePreview.ALL) {
                 if (layer != null) layer.previewChange();   // drifts behind the sheet for a while as a live preview
                 aim(scene, false);
-                if (app(scene)) prefs.edit().putString("scene", lightKey(scene)).apply();   // the glass screens follow (SET-022)
+                if (app(scene)) { MaterialScene.scene(this, lightKey(scene)); prefs.edit().putString("scene", lightKey(scene)).apply(); }   // the glass screens follow (SET-022)
+                warm();   // Lightweight on: the dock's still frames, made off the UI thread
                 if (fadeMs() == 0) { fadeAt = 0; formerScene = null; }   // Reduce motion mid-dissolve: the new scene, at once
             }
             invalidate();
@@ -486,7 +528,7 @@ public final class UnifiedPreviewActivity extends Activity {
         private void reloadDock() {
             if (moving) goBack();
             String focused = index >= 0 && index < dock.size() ? dock.get(index).id : null;
-            dock.clear(); loadDock();
+            dock.clear(); loadDock(); warm();
             int at = -1; for (int i = 0; i < dock.size(); i++) if (dock.get(i).id.equals(focused)) at = i;
             index = dock.isEmpty() ? -1 : at >= 0 ? at : Math.max(0, Math.min(dock.size() - 1, index));
             if (blank && (at >= 0 || !roomForMore())) blank = false;   // the empty place was filled (or the dock shrank)
@@ -519,7 +561,11 @@ public final class UnifiedPreviewActivity extends Activity {
             handler.removeCallbacks(clockTick);handler.removeCallbacks(commitFocus);handler.removeCallbacks(airPlayCheck);
             handler.removeCallbacks(hold); okDown=false;held=false;
             if(moving) goBack();
-            prefs.edit().putInt("focus",Math.max(0,focusedPlace())).apply();
+            // A4: the scene, kept in memory while focus moved, is written once here with the focus (one write, not one per
+            // move): Home pauses before any other screen opens and reads it.
+            SharedPreferences.Editor save=prefs.edit().putInt("focus",Math.max(0,focusedPlace()));
+            String lit=MaterialScene.scene();if(lit!=null)save.putString("scene",lit);
+            save.apply();
         }
         void close() {
             fixtureWorker.shutdownNow();shelfWorker.shutdownNow();LibraryCollector.get(activity).unlisten(libraryJob);
@@ -528,6 +574,7 @@ public final class UnifiedPreviewActivity extends Activity {
             handler.removeCallbacks(commitFocus);
             handler.removeCallbacks(clockTick);
             if (coast != null) { coast.recycle(); coast = null; }
+            MaterialScene.release(this);
         }
 
         private void scanInstalled() {
@@ -538,18 +585,22 @@ public final class UnifiedPreviewActivity extends Activity {
                 q.addCategory(category);
                 try { all.addAll(pm.queryIntentActivities(q, 0)); } catch (RuntimeException ignored) {}
             }
-            Set<String> seen = new HashSet<>();
+            Set<String> seen = new HashSet<>(); String air = null;
             for (ResolveInfo ri : all) {
                 if (ri.activityInfo == null) continue;
                 String pkg = ri.activityInfo.packageName;
-                if (pkg.equals(activity.getPackageName()) || !seen.add(pkg)) continue;
+                boolean listed = !pkg.equals(activity.getPackageName()) && seen.add(pkg);
+                // AirPin LITE by its own name, from every entry in AirPlayReceiver.installed's order (an entry the dock skips too).
+                if (!listed) { if (air == null) try { if (AirPlayReceiver.isAirPin(String.valueOf(ri.loadLabel(pm)))) air = pkg; } catch (Exception ignored) {} continue; }
                 String label;
-                Drawable icon;
-                try { label = String.valueOf(ri.loadLabel(pm)); icon = pm.getApplicationIcon(pkg); }
+                try { label = String.valueOf(ri.loadLabel(pm)); }
                 catch (Exception e) { continue; }
+                if (air == null && AirPlayReceiver.isAirPin(label)) air = pkg;
                 label = DockLabels.shown(pkg, label);   // ITVX and Freeview Play by their service names
-                installed.add(new Item(pkg, label, pkg, 0xFF323E53, 0xFF161D2D, icon));
+                // A1: no icon here. Every return to Home scans every launchable app; only the dock's few tiles need one (icon()).
+                installed.add(new Item(pkg, label, pkg, 0xFF323E53, 0xFF161D2D, null));
             }
+            scannedAirPin = air;
             Collections.sort(installed, Comparator.comparing(it -> it.name.toLowerCase(Locale.ROOT)));
             List<Item> defaults=new ArrayList<>();
             for(String id:DockPolicy.KNOWN) defaults.add(defaultItem(id));
@@ -558,6 +609,16 @@ public final class UnifiedPreviewActivity extends Activity {
             if(prefs.getString("room","").equals("frame")) defaults.add(defaultItem("tvplus"));
             Set<String> canonical=new HashSet<>();for(Item item:defaults)if(item.pkg!=null)canonical.add(item.pkg);
             installed.removeIf(item->canonical.contains(item.pkg));installed.addAll(0,defaults);
+        }
+        /** AirPin LITE's package as the last scan found it (null if absent): the pill and the casting check read this. */
+        private String scannedAirPin;
+        /** For tests: how many app icons have been fetched from Android (a seam: only dock tiles are ever asked for). */
+        int iconLoads;
+        /** A dock tile's app icon, fetched once for the tile when it is placed (loadDock). */
+        private void icon(Item item) {
+            if (item.icon != null || item.pkg == null) return;
+            iconLoads++;
+            try { item.icon = activity.getPackageManager().getApplicationIcon(item.pkg); } catch (Exception ignored) {}
         }
 
         /** {package: name} of the installed apps (read on refresh, not per frame). */
@@ -572,7 +633,7 @@ public final class UnifiedPreviewActivity extends Activity {
         private Item favourite(String id, String label, String[] packages, String query, int c1, int c2) {
             Item found = installedMatch(packages, query);
             return new Item(id, label, found == null ? null : found.pkg, c1, c2,
-                    found == null ? null : found.icon);
+                    found == null ? null : found.icon);   // null until the tile is placed (loadDock: icon())
         }
 
         private Item defaultItem(String id) {
@@ -612,8 +673,27 @@ public final class UnifiedPreviewActivity extends Activity {
             capacity=DockCapacity.get(prefs,Profiles.current(prefs));overflow.clear();youtubeHere=youtube();
             for(String id:DockPolicy.order(room,saved,suggested)) {
                 if(dock.size()>=capacity){overflow.add(id);continue;}
-                Item item=defaultItem(id);if(item!=null){dock.add(item);art(item);}
+                Item item=defaultItem(id);if(item!=null){dock.add(item);icon(item);art(item);}
             }
+            backdrops.places(capacity);
+        }
+        /**
+         * A2 (rule 5, the TCL): after the dock loads, the frames its places will need are made on the shelf worker, off the
+         * UI thread, and kept on it (MaterialScene's and Backdrops' caches are filled on the UI thread only): each tile's
+         * frosted glass, the neutral scene's (the empty place and the films row), and in Lightweight each tile's still
+         * scene. A focus move then never renders a mesh or a blur on the UI thread. Only what is missing is made.
+         */
+        private void warm() {
+            List<String> frosts = new ArrayList<>(); frosts.add("neutral"); for (Item x : dock) frosts.add(lightKey(x.id));
+            MaterialScene.Warm frost = MaterialScene.warm(frosts);
+            List<String> stills = new ArrayList<>();
+            if (light()) for (Item x : dock) { String k = lightKey(x.id); if (!stills.contains(k) && !backdrops.hasApp(k)) stills.add(k); }
+            if (frost == null && stills.isEmpty()) return;
+            try { shelfWorker.execute(() -> {
+                if (frost != null) frost.render();
+                Bitmap[] made = new Bitmap[stills.size()]; for (int i = 0; i < made.length; i++) made[i] = Backdrops.still(stills.get(i));
+                handler.post(() -> { if (frost != null) frost.keep(); for (int i = 0; i < made.length; i++) backdrops.keepApp(stills.get(i), made[i]); });
+            }); } catch (java.util.concurrent.RejectedExecutionException ignored) { }
         }
         /** Whether YouTube's own app is installed (SmartTube is then named and drawn as itself: DockLabels). */
         private boolean youtube() { for (Item x : installed) for (String p : DockLabels.YOUTUBE_APPS) if (p.equals(x.pkg)) return true; return false; }
@@ -872,9 +952,9 @@ public final class UnifiedPreviewActivity extends Activity {
             long now = SystemClock.uptimeMillis();
             drawBackground(c, now);
             // Spec 4.8: a faint time-of-day wash over the light; the app's own colours stay the source.
-            if (!prefs.getBoolean("highContrast", false)) {
-                java.time.ZonedDateTime clock = java.time.ZonedDateTime.now(zone);   // the household's clock (HouseholdSettings)
-                int wash = DayMood.wash(clock.getHour() * 60 + clock.getMinute());
+            clockNow();
+            if (!highContrast) {
+                int wash = clockWash;   // the household's clock (HouseholdSettings), worked out once a minute
                 if ((wash >>> 24) > 0) { paint.setShader(null); paint.setColor(wash); c.drawRect(0, 0, W, H, paint); }
             }
             // OLED care on the Sony: everything in front of the background orbits by two pixels every three minutes.
@@ -895,12 +975,12 @@ public final class UnifiedPreviewActivity extends Activity {
             if (menu) drawMenu(c);
             if (moving) drawHint(c, "Left / Right: move     OK: save     Back: cancel");
 
-            if (messageUntil > now && !message.isEmpty()) drawNotice(c, message);
+            if (messageUntil > now && !message.isEmpty()) hp.notice(c, message, glassKey(), glassOpaque());
             float dim = oledDim(now);
             if (dim > 0) { paint.setShader(null); paint.setColor(Color.argb(Math.round(255 * dim), 0, 0, 0)); c.drawRect(-4, -4, W + 4, H + 4, paint); }
             // Owner exception to SET-053: while an adult has alarms off on this TV, a small notice stays, drawn last so
             // nothing on Home covers it, and never focusable.
-            if (alarmsOff) alarmsOffNotice(c);
+            if (alarmsOff) hp.alarmsOff(c);
             c.restore();
             if (dim > 0 && dim < .45f) postInvalidateDelayed(33);   // the 10-second fade
             boolean animating = (fadeAt != 0 && now - fadeAt < fadeMs()) || (titleAt > now - TITLE_MS) || (shelfAt != 0 && now - shelfAt < SHELF_MS);
@@ -910,6 +990,19 @@ public final class UnifiedPreviewActivity extends Activity {
             if (shelfAt != 0 && now - shelfAt >= SHELF_MS) shelfAt = 0;
         }
 
+        /**
+         * The clock's text and the time-of-day wash, worked out once a minute (or when the household's zone or 12/24-hour
+         * choice changes), never on every frame.
+         */
+        private String clockText = ""; private int clockWash; private long clockMinute = Long.MIN_VALUE;
+        private java.time.ZoneId clockZone; private java.time.format.DateTimeFormatter clockShown;
+        private void clockNow() {
+            long minute = System.currentTimeMillis() / 60_000L;
+            if (minute == clockMinute && zone == clockZone && clockFormat == clockShown) return;
+            java.time.ZonedDateTime t = java.time.ZonedDateTime.now(zone);
+            clockText = t.format(clockFormat); clockWash = DayMood.wash(t.getHour() * 60 + t.getMinute());
+            clockMinute = minute; clockZone = zone; clockShown = clockFormat;
+        }
         private static float ease(float t) { t = Math.max(0, Math.min(1, t)); return t * (2 - t); }
         /** 0 with the dock at rest, 1 with the titles fully raised. */
         private float reveal(long now) {
@@ -958,13 +1051,13 @@ public final class UnifiedPreviewActivity extends Activity {
             int alpha = titleAt <= now - TITLE_MS ? 255 : titleAt > now ? 0 : Math.round(255 * (now - titleAt) / (float) TITLE_MS);
             if (alpha <= 0) { postInvalidateDelayed(16); return; }
             float y = 714 - 60 * reveal;
-            text(c, sceneTitle.length() > 60 ? sceneTitle.substring(0, 57) + "…" : sceneTitle, 960, y, 48, (alpha << 24) | (WHITE & 0xFFFFFF), false, Paint.Align.CENTER);
+            hp.text(c, sceneTitle.length() > 60 ? sceneTitle.substring(0, 57) + "…" : sceneTitle, 960, y, 48, (alpha << 24) | (WHITE & 0xFFFFFF), false, Paint.Align.CENTER);
         }
 
         private void drawNeutral(Canvas c, int alpha) {
             if (coast != null) {
                 paint.setShader(null); paint.setColor(Color.WHITE); paint.setAlpha(alpha);
-                c.drawBitmap(coast, null, new RectF(0, 0, W, H), paint);
+                c.drawBitmap(coast, null, SCREEN, paint);
                 paint.setAlpha(255);
                 return;
             }
@@ -972,7 +1065,7 @@ public final class UnifiedPreviewActivity extends Activity {
             paint.setShader(null);
             paint.setColor(0x907991A5);
             c.drawRect(0, 475, W, H, paint);
-            Path surf = new Path();
+            Path surf = this.surf;
             for (int j = 0; j < 6; j++) {
                 surf.reset();
                 int y = 530 + j * 95;
@@ -986,10 +1079,11 @@ public final class UnifiedPreviewActivity extends Activity {
             paint.setStyle(Paint.Style.FILL);
         }
 
+        private static final RectF SCREEN = new RectF(0, 0, W, H);
+        private final Path surf = new Path();
         private void gradient(Canvas c, int top, int middle, int bottom, int alpha) {
             paint.setColor(Color.WHITE);
-            paint.setShader(new LinearGradient(0, 0, W * .78f, H,
-                    new int[]{top, middle, bottom}, new float[]{0, .7f, 1}, Shader.TileMode.CLAMP));
+            paint.setShader(hp.neutralGradient(W, H, top, middle, bottom));
             paint.setAlpha(alpha);
             c.drawRect(0, 0, W, H, paint);
             paint.setAlpha(255); paint.setShader(null);
@@ -997,25 +1091,22 @@ public final class UnifiedPreviewActivity extends Activity {
 
         /** The clock (household zone, the TV's 12/24-hour choice) and the utility pill (UX-UTILITY-01): text-free glyphs. */
         private void drawHeader(Canvas c) {
-            text(c, java.time.ZonedDateTime.now(zone).format(clockFormat), 96, 142, 66, WHITE, false, Paint.Align.LEFT);
+            clockNow(); hp.text(c, clockText, 96, 142, 66, WHITE, false, Paint.Align.LEFT);
             String vpnLabel = pill.contains(HomeUtilities.VPN) ? VpnGate.label(activity) : "";   // keeps the VPN state fresh (sampled off the main thread)
             int n = pill.size(); if (n == 0) return;
             float right = 1817, left = right - (n * 96 + 32);
-            glass(c, left, 62, right, 145, 30, 0x6A2B303B, 0x44FFFFFF);
+            glass(c, left, 62, right, 145, 30);
             for (int i = 0; i < n; i++) {
                 float cx = left + 64 + i * 96, cy = 104; String id = pill.get(i);
-                if (header && i == headerIndex) {
-                    // One restrained lens on the focused icon, with a crisp outline (stronger with high contrast); never a pulse.
-                    rect.set(cx - 38, 70, cx + 38, 138);
-                    paint.setShader(null); paint.setColor(0x3DFFFFFF); c.drawRoundRect(rect, 24, 24, paint);
-                    boolean strong = prefs.getBoolean("highContrast", false);
-                    outline.setColor(strong ? 0xFFFFFFFF : 0xD9F4F1F2); outline.setStrokeWidth(strong ? 4 : 3); c.drawRoundRect(rect, 24, 24, outline); outline.setStrokeWidth(2);
-                }
+                // One restrained lens on the focused icon, with a crisp outline (stronger with high contrast); never a pulse.
+                if (header && i == headerIndex) hp.lens(c, cx, highContrast);
                 switch (id) {
-                    case HomeUtilities.AIRPLAY: airPlay(c, cx, cy); break;
-                    case HomeUtilities.VPN: shield(c, cx, cy, VpnGate.current()); flag(c, cx + 21, cy + 15, shieldCountry()); break;
-                    case HomeUtilities.VOICE: microphone(c, cx, cy); break;
-                    default: gear(c, cx, cy); break;
+                    // Installed but not offering AirPlay: dimmed, and its focus label says why (UX-UTILITY-02).
+                    case HomeUtilities.AIRPLAY: hp.airPlay(c, cx, cy, HomeUtilities.airPlayLook(AirPlayReceiver.ready, AirPlayReceiver.checking()), casting, AirPlayReceiver.ready); break;
+                    // One rule for the pill (HomeUtilities.vpnLook): off is as dim as AirPlay off, with a slash; on is bright, ticked.
+                    case HomeUtilities.VPN: hp.shield(c, cx, cy, HomeUtilities.vpnLook(VpnGate.current(), OwnVpn.phase())); hp.flag(c, cx + 21, cy + 15, shieldCountry()); break;
+                    case HomeUtilities.VOICE: hp.microphone(c, cx, cy, prefs.getBoolean(Assistant.CONFIGURED, false)); break;
+                    default: hp.gear(c, cx, cy); break;
                 }
             }
             if (header && headerIndex >= 0 && headerIndex < n) {
@@ -1026,60 +1117,8 @@ public final class UnifiedPreviewActivity extends Activity {
                 // Unified TV's own VPN names its country itself (OwnVpn.shieldWords); NordVPN's app's comes from its notice.
                 if (HomeUtilities.VPN.equals(pill.get(headerIndex)) && country != null && OwnVpn.phase() == OwnVpn.Phase.OFF) words += " · " + NordCountry.name(country);
                 float cx = Math.min(left + 64 + headerIndex * 96, W - 80 - 6.5f * words.length());
-                text(c, words, cx, 186, 23, WHITE, false, Paint.Align.CENTER);
+                hp.text(c, words, cx, 186, 23, WHITE, false, Paint.Align.CENTER);
             }
-        }
-        /**
-         * The VPN shield (UX-UTILITY-02): monochrome, with a subtle mark for each state. A check only while Android reports
-         * a connected VPN; a slash when disconnected; a dot while checking; nothing inside when unknown. It never says
-         * Live TV is protected. Whether Live TV opens is LiveTvProtection's rule (OD-26), not the shield.
-         */
-        /**
-         * Owner request, 25 October 2026: NordVPN's country as a small round flag beside the shield, only while NordVPN says
-         * it is connected and Android reports a VPN (NordCountry). The TV's emoji font draws the flag, clipped to a circle;
-         * a TV without flag emoji shows the two-letter code instead. Never a claim of protection.
-         */
-        private final Path flagClip = new Path(); private final Paint flagType = new Paint(Paint.ANTI_ALIAS_FLAG); private String flagFor; private boolean flagGlyph;
-        private void flag(Canvas c, float x, float y, String iso) {
-            String f = NordCountry.flag(iso); if (f == null) return;
-            if (!iso.equals(flagFor)) { flagFor = iso; flagType.setTextSize(30); flagGlyph = flagType.hasGlyph(f); }
-            float r = 10;
-            if (flagGlyph) {
-                flagClip.reset(); flagClip.addCircle(x, y, r, Path.Direction.CW);
-                c.save(); c.clipPath(flagClip); flagType.setTextAlign(Paint.Align.CENTER); flagType.setTextSize(30); flagType.setColor(WHITE);
-                Paint.FontMetrics m = flagType.getFontMetrics(); c.drawText(f, x, y - (m.ascent + m.descent) / 2, flagType); c.restore();
-            } else {
-                paint.setShader(null); paint.setColor(0xCC1B2333); c.drawCircle(x, y, r, paint);
-                text(c, iso.toUpperCase(Locale.ROOT), x, y + 4, 11, WHITE, true, Paint.Align.CENTER);
-            }
-            outline.setColor(0xB3FFFFFF); outline.setStrokeWidth(1.5f); c.drawCircle(x, y, r, outline); outline.setStrokeWidth(2);
-        }
-        private void shield(Canvas c, float cx, float cy, VpnGate.State state) {
-            // One rule for the pill (HomeUtilities.vpnLook): off is as dim as AirPlay off, with a slash; on is bright, ticked.
-            HomeUtilities.Look look = HomeUtilities.vpnLook(state, OwnVpn.phase());
-            iconPaint(look.alpha, false);
-            glyph.reset(); glyph.moveTo(cx, cy - 20); glyph.lineTo(cx + 16, cy - 14); glyph.lineTo(cx + 16, cy - 1);
-            glyph.quadTo(cx + 15, cy + 14, cx, cy + 21); glyph.quadTo(cx - 15, cy + 14, cx - 16, cy - 1); glyph.lineTo(cx - 16, cy - 14); glyph.close();
-            c.drawPath(glyph, icon);
-            mark(c, cx, cy, look);
-        }
-        /** The pill's small marks, the same for every status icon: a tick, an "off" slash across the icon, or a dot. */
-        private void mark(Canvas c, float cx, float cy, HomeUtilities.Look look) {
-            switch (look.mark) {
-                case TICK: glyph.reset(); glyph.moveTo(cx - 7, cy); glyph.lineTo(cx - 2, cy + 6); glyph.lineTo(cx + 8, cy - 6); c.drawPath(glyph, icon); break;
-                case OFF: iconPaint(Math.min(255, look.alpha + 60), false); c.drawLine(cx - 15, cy + 15, cx + 15, cy - 15, icon); break;
-                case DOT: iconPaint(look.alpha, true); c.drawCircle(cx, cy, 3, icon); break;
-                default: break;
-            }
-        }
-        /** Owner exception to SET-053: the permanent "Alarms off on this TV" notice, top centre. */
-        private void alarmsOffNotice(Canvas c) {
-            type.setTextSize(24); type.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-            float w = type.measureText(AlarmWatch.OFF_NOTICE) + 70;
-            rect.set(960 - w / 2, 70, 960 + w / 2, 132); paint.setShader(null); paint.setColor(0xE0402018); c.drawRoundRect(rect, 31, 31, paint);
-            outline.setColor(0xCCFFC9A8); outline.setStrokeWidth(2); c.drawRoundRect(rect, 31, 31, outline);
-            paint.setColor(0xFFFFB37A); c.drawCircle(960 - w / 2 + 28, 101, 7, paint);
-            text(c, AlarmWatch.OFF_NOTICE, 960 + 12, 110, 24, WHITE, true, Paint.Align.CENTER);
         }
         /**
          * Spec 7: a small glass card under the clock: the team's generated badge (its short name on its two colours; never a
@@ -1087,34 +1126,15 @@ public final class UnifiedPreviewActivity extends Activity {
          * "Live". Never a score.
          */
         private void drawMatchday(Canvas c, FixturePolicy.Card m) {
-            type.setTextSize(28); type.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            type.setTextSize(28); type.setTypeface(HomePaint.MEDIUM);
             boolean badge = m.team != null && !m.team.shortName.isEmpty();
             float x = badge ? 186 : 116, w = Math.max(300, Math.min(780, type.measureText(m.match) + (x - 84) + 32));
-            glass(c, 84, 178, 84 + w, 288, 24, 0x6A2B303B, 0x44FFFFFF);
-            if (badge) badge(c, m.team, 140, 233);
-            text(c, m.match, x, 224, 28, WHITE, true, Paint.Align.LEFT);
-            if (m.live) { paint.setShader(null); paint.setColor(0xFFE5484D); c.drawCircle(x + 8, 257, 7, paint); text(c, "Live", x + 24, 266, 24, WHITE, false, Paint.Align.LEFT); }
-            else text(c, m.when, x, 266, 24, MUTED, false, Paint.Align.LEFT);
+            glass(c, 84, 178, 84 + w, 288, 24);
+            if (badge) hp.badge(c, m.team, 140, 233);
+            hp.text(c, m.match, x, 224, 28, WHITE, true, Paint.Align.LEFT);
+            if (m.live) { paint.setShader(null); paint.setColor(0xFFE5484D); c.drawCircle(x + 8, 257, 7, paint); hp.text(c, "Live", x + 24, 266, 24, WHITE, false, Paint.Align.LEFT); }
+            else hp.text(c, m.when, x, 266, 24, MUTED, false, Paint.Align.LEFT);
         }
-        /** The generated badge: a disc split into the team's two colours, its short name on top. Drawn here; nothing downloaded. */
-        private void badge(Canvas c, Fixtures.Team t, float cx, float cy) {
-            paint.setShader(null); paint.setColor(t.primary); c.drawCircle(cx, cy, 34, paint);
-            rect.set(cx - 34, cy - 34, cx + 34, cy + 34); paint.setColor(t.secondary); c.drawArc(rect, 0, 180, true, paint);
-            outline.setColor(0x80FFFFFF); outline.setStrokeWidth(2); c.drawCircle(cx, cy, 34, outline);
-            rect.set(cx - 30, cy - 15, cx + 30, cy + 15); paint.setColor(t.primary); c.drawRoundRect(rect, 10, 10, paint);
-            text(c, t.shortName, cx, cy + 8, t.shortName.length() > 3 ? 18 : 22, Fixtures.ink(t.primary), true, Paint.Align.CENTER);
-        }
-        private final Paint icon = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Path glyph = new Path();
-        private void iconPaint(int alpha, boolean fill) {
-            icon.setColor(WHITE); icon.setAlpha(alpha); icon.setStyle(fill ? Paint.Style.FILL : Paint.Style.STROKE);
-            icon.setStrokeWidth(3); icon.setStrokeCap(Paint.Cap.ROUND); icon.setStrokeJoin(Paint.Join.ROUND);
-            icon.setShadowLayer(1.5f, 0, 1, 0x80000000);   // a microscopic shadow keeps it legible on bright pictures
-        }
-        /**
-         * AirPlay ready (spec 7.1): a screen with an upward triangle, solid white at about 70 % with a tiny shadow. Drawn
-         * only when AirPin LITE is confirmed to be offering AirPlay on the network; otherwise nothing is drawn at all.
-         */
         /**
          * Owner design: while an iPhone is casting, the glyph brightens to full white with a soft halo. Known only when
          * AirPin reports a playing media session and the owner has allowed notification access; otherwise it stays at 70 %.
@@ -1122,48 +1142,14 @@ public final class UnifiedPreviewActivity extends Activity {
         private volatile boolean casting;
         private void casting() {
             if (!AirPlayReceiver.ready) { if (casting) { casting = false; postInvalidate(); } return; }
+            // Each minute: AirPin's package from the last scan (utilities), never a fresh walk of every launchable app.
+            String pkg = airPin;
+            if (pkg == null) { if (casting) { casting = false; postInvalidate(); } return; }
             Thread t = new Thread(() -> {
-                String pkg = AirPlayReceiver.installed(activity);
-                boolean now = pkg != null && MediaWatch.sessionPlayingFor(activity, pkg);
+                boolean now = MediaWatch.sessionPlayingFor(activity, pkg);
                 if (now != casting) { casting = now; postInvalidate(); }
             }, "airplay-casting");
             t.setDaemon(true); t.start();
-        }
-        private void airPlay(Canvas c, float cx, float cy) {
-            // Installed but not offering AirPlay: dimmed, and its focus label says why (UX-UTILITY-02).
-            // One rule for the pill (HomeUtilities.airPlayLook): dim with a slash until AirPin offers AirPlay, then bright.
-            HomeUtilities.Look look = HomeUtilities.airPlayLook(AirPlayReceiver.ready, AirPlayReceiver.checking());
-            if (casting && AirPlayReceiver.ready) { iconPaint(90, false); icon.setShadowLayer(14, 0, 0, 0x8CFFFFFF); airPlayShape(c, cx, cy); }
-            int alpha = casting && look.bright() ? 255 : look.alpha;
-            iconPaint(alpha, false);
-            airPlayShape(c, cx, cy, alpha);
-            if (look.mark != HomeUtilities.Mark.NONE) mark(c, cx, cy - 2, look);
-        }
-        private void airPlayShape(Canvas c, float cx, float cy) { airPlayShape(c, cx, cy, -1); }
-        private void airPlayShape(Canvas c, float cx, float cy, int fillAlpha) {
-            glyph.reset();   // the screen, open at the bottom where the triangle sits
-            glyph.moveTo(cx - 9, cy + 11); glyph.lineTo(cx - 18, cy + 11); glyph.quadTo(cx - 21, cy + 11, cx - 21, cy + 8);
-            glyph.lineTo(cx - 21, cy - 12); glyph.quadTo(cx - 21, cy - 15, cx - 18, cy - 15); glyph.lineTo(cx + 18, cy - 15);
-            glyph.quadTo(cx + 21, cy - 15, cx + 21, cy - 12); glyph.lineTo(cx + 21, cy + 8); glyph.quadTo(cx + 21, cy + 11, cx + 18, cy + 11);
-            glyph.lineTo(cx + 9, cy + 11); c.drawPath(glyph, icon);
-            if (fillAlpha >= 0) iconPaint(fillAlpha, true); else { icon.setStyle(Paint.Style.FILL); }
-            glyph.reset(); glyph.moveTo(cx, cy + 3); glyph.lineTo(cx + 11, cy + 17); glyph.lineTo(cx - 11, cy + 17); glyph.close();
-            c.drawPath(glyph, icon);
-        }
-        private void microphone(Canvas c, float cx, float cy) {
-            // Owner's TCL, 25 October 2026: not lit as if an assistant were ready when none is set up (UX-UTILITY-02).
-            iconPaint(prefs.getBoolean(Assistant.CONFIGURED, false) ? 235 : 150, false);
-            c.drawRoundRect(cx - 7, cy - 18, cx + 7, cy + 4, 7, 7, icon);
-            rect.set(cx - 13, cy - 8, cx + 13, cy + 12); c.drawArc(rect, 0, 180, false, icon);
-            c.drawLine(cx, cy + 12, cx, cy + 19, icon); c.drawLine(cx - 7, cy + 19, cx + 7, cy + 19, icon);
-        }
-        private void gear(Canvas c, float cx, float cy) {
-            iconPaint(235, false);
-            c.drawCircle(cx, cy, 11, icon); c.drawCircle(cx, cy, 4.5f, icon);
-            for (int i = 0; i < 8; i++) {
-                double a = Math.PI * i / 4;
-                c.drawLine(cx + (float) (Math.cos(a) * 13), cy + (float) (Math.sin(a) * 13), cx + (float) (Math.cos(a) * 18), cy + (float) (Math.sin(a) * 18), icon);
-            }
         }
 
         /**
@@ -1174,8 +1160,8 @@ public final class UnifiedPreviewActivity extends Activity {
         private void drawDock(Canvas c, long now, boolean resting) {
             final int count = dock.size();
             if (count == 0) {
-                glass(c, 230, 795, 1690, 1000, 36, 0x92434B57, 0x70FFFFFF);
-                text(c, "No apps on Home yet. Add them in Settings > Apps & Shortcuts.", 960, 900, 38, WHITE, false, Paint.Align.CENTER);
+                glass(c, 230, 795, 1690, 1000, 36);
+                hp.text(c, "No apps on Home yet. Add them in Settings > Apps & Shortcuts.", 960, 900, 38, WHITE, false, Paint.Align.CENTER);
                 return;
             }
             final int places = capacity;   // loadDock keeps the list within it
@@ -1184,21 +1170,21 @@ public final class UnifiedPreviewActivity extends Activity {
             final DockCapacity.Fit fit = dockFit(places);
             final float s = fit.ky, cell = fit.tileW, cy = 858;
             float full = fit.width, left = fit.left;
-            glass(c, left, cy - 111 * s, left + full, 1005, 37, 0x54465669, 0x20FFFFFF);
-            String mode = labels(); int labelSize = Math.round(DockCapacity.labelSize(places) * Accessibility.scale(prefs));   // SET-073 Text size
+            glass(c, left, cy - 111 * s, left + full, 1005, 37);
+            String mode = labels(); int labelSize = Math.round(DockCapacity.labelSize(places) * textScale);   // SET-073 Text size
             int labelled = header || shelf ? -1 : focusedPlace();   // the place whose label shows (Focused only)
             for (int i = 0; i < places; i++) {
                 float x = fit.slot(i), mid = x + cell / 2;
                 float tileTop = cy - 80 * s, tileBottom = cy + 81 * s, r = 27 * s;
                 if (i == count && blank && !header) {   // the first empty place, focused: "+", "Add an app" (OK chooses one)
-                    card(c, x, tileTop, x + cell, tileBottom, r, 0x40FFFFFF, 0x1FFFFFFF);
+                    hp.card(c, x, tileTop, x + cell, tileBottom, r, 0x40FFFFFF, 0x1FFFFFFF);
                     c.save(); c.scale(fit.kx, s, mid, cy); DockGlyphs.draw(c, DockLabels.ADD, mid, cy, icon, glyph, rect, null); c.restore();
-                    boolean strong = prefs.getBoolean("highContrast",false);
+                    boolean strong = highContrast;
                     outline.setColor(strong ? 0xFFFFFFFF : 0xD9F4F1F2); outline.setStrokeWidth(strong ? 4 : 3);
                     c.drawRoundRect(x - 5 * s, tileTop - 5 * s, x + cell + 5 * s, tileBottom + 5 * s, 31 * s, 31 * s, outline); outline.setStrokeWidth(2);
                     if (DockLabels.shows(mode, i, labelled)) {
-                        type.setTextSize(labelSize); type.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
-                        text(c, DockLabels.fit(DockLabels.ADD_LABEL, fit.label(true), measure), mid, 982, labelSize, WHITE, false, Paint.Align.CENTER);
+                        type.setTextSize(labelSize); type.setTypeface(HomePaint.REGULAR);
+                        hp.text(c, DockLabels.fit(DockLabels.ADD_LABEL, fit.label(true), measure), mid, 982, labelSize, WHITE, false, Paint.Align.CENTER);
                     }
                     continue;
                 }
@@ -1209,7 +1195,7 @@ public final class UnifiedPreviewActivity extends Activity {
                 }
                 boolean selected = i == index && !blank && !header;   // one focus at a time: in the top row the tile rests
                 float scale = selected ? 1.07f : 1;
-                if (selected && focusAt > 0 && !prefs.getBoolean("reduceMotion",false) && !prefs.getBoolean("lightweight",false)) {
+                if (selected && focusAt > 0 && !reduceMotion && !lightweight) {
                     float t = shelf ? 1 : Math.min(1, (now - focusAt) / (float) TILE_MS);
                     scale = 1 + .07f * (t * (2 - t));
                     if (t < 1) postInvalidateDelayed(16);
@@ -1217,22 +1203,15 @@ public final class UnifiedPreviewActivity extends Activity {
                 Item item = dock.get(i);
                 c.save();
                 c.scale(scale, scale, mid, cy);
-                if(selected){
-                    // A soft halo in the app's own colour behind the lifted tile (spec 32.3).
-                    int glow=AmbientMesh.accent(lightKey(item.id))&0x00FFFFFF;
-                    paint.setShader(new android.graphics.RadialGradient(mid,cy,170*s,new int[]{0x5A000000|glow,0x00000000|glow},null,Shader.TileMode.CLAMP));
-                    c.drawCircle(mid,cy,170*s,paint);paint.setShader(null);
-                    c.save();c.translate(mid,cy+97*s);c.scale(1,.27f);
-                    paint.setShader(new android.graphics.RadialGradient(0,0,155*s,new int[]{0x68000000,0x00000000},null,Shader.TileMode.CLAMP));
-                    c.drawCircle(0,0,155*s,paint);c.restore();paint.setShader(null);c.translate(0,-12*s);
-                }
+                // A soft halo in the app's own colour behind the lifted tile (spec 32.3); its gradients are kept (HomePaint).
+                if(selected)hp.halo(c,mid,cy,s,glow(item));
                 // UX-ICON-01..03: one neutral glass tile for every app, a simple white glyph on it; never text or a full-colour icon.
-                card(c, x, tileTop, x + cell, tileBottom, r, 0x40FFFFFF, 0x1FFFFFFF);
-                if(selected)glass(c,x,tileTop,x+cell,tileBottom,r,0,0);
+                hp.card(c, x, tileTop, x + cell, tileBottom, r, 0x40FFFFFF, 0x1FFFFFFF);
+                if(selected)glass(c, x,tileTop,x+cell,tileBottom,r);
                 c.save(); c.scale(fit.kx, s, mid, cy); tileGlyph(c, item, mid, cy); c.restore();
                 if (selected) {
                     // A crisp, luminous outline on the focused tile, brighter still with high contrast.
-                    boolean strong = prefs.getBoolean("highContrast",false);
+                    boolean strong = highContrast;
                     outline.setColor(strong ? 0xFFFFFFFF : 0xD9F4F1F2); outline.setStrokeWidth(strong ? 4 : 3);
                     c.drawRoundRect(x - 5 * s, tileTop - 5 * s, x + cell + 5 * s, tileBottom + 5 * s, 31 * s, 31 * s, outline);
                     outline.setStrokeWidth(2);
@@ -1241,13 +1220,21 @@ public final class UnifiedPreviewActivity extends Activity {
                 // UX-ICON-05: labels outside the tiles, as the profile chose (Focused only by default); the tiles never move.
                 // Long names end in an ellipsis within their own place (Always show) or two places (the one focused label).
                 if (DockLabels.shows(mode, i, labelled)) {
-                    type.setTextSize(labelSize); type.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
-                    text(c, DockLabels.fit(item.name, fit.label(!DockLabels.ALWAYS.equals(mode)), measure), mid, 982, labelSize, WHITE, false, Paint.Align.CENTER);
+                    type.setTextSize(labelSize); type.setTypeface(HomePaint.REGULAR);
+                    hp.text(c, DockLabels.fit(item.name, fit.label(!DockLabels.ALWAYS.equals(mode)), measure), mid, 982, labelSize, WHITE, false, Paint.Align.CENTER);
                 }
             }
             if (!resting) return;
-            Path down=new Path();down.moveTo(947,1035);down.lineTo(960,1046);down.lineTo(973,1035);
             outline.setColor(0x9acbd8e7);outline.setStrokeWidth(2);c.drawPath(down,outline);
+        }
+        /** The small "Down: films and TV" chevron under the resting dock: always the same, so made once. */
+        private final Path down = new Path();
+        { down.moveTo(947,1035); down.lineTo(960,1046); down.lineTo(973,1035); }
+        /** The focused tile's halo colour (its light's accent, no alpha): worked out when focus or the light changes. */
+        private String glowFor; private int glowGen = -1, glowNow;
+        private int glow(Item item) {
+            if (!item.id.equals(glowFor) || glowGen != snapGen) { glowFor = item.id; glowGen = snapGen; glowNow = AmbientMesh.accent(lightKey(item.id)) & 0x00FFFFFF; }
+            return glowNow;
         }
 
         /** Measures a label in the current type, for DockLabels.fit (made once, not per frame). */
@@ -1261,7 +1248,7 @@ public final class UnifiedPreviewActivity extends Activity {
             else DockGlyphs.draw(c, g, cx, cy, icon, glyph, rect, item.icon);
         }
 
-        private final Path cardClip = new Path();
+        private final Path cardClip = new Path(); private final RectF posterRect = new RectF();
         /** One row of the household's own titles. The focused poster lifts; the rest recede but never vanish (spec 4.6). */
         private void drawShelf(Canvas c, long now, float reveal) {
             int entries = posters.size() + 1;
@@ -1280,28 +1267,28 @@ public final class UnifiedPreviewActivity extends Activity {
                 c.save(); c.scale(scale, scale, x + w / 2, top + h);
                 if (selected) {
                     c.save(); c.translate(x + w / 2, top + h + 8); c.scale(1, .22f);
-                    paint.setShader(new android.graphics.RadialGradient(0, 0, 150, new int[]{0x70000000, 0x00000000}, null, Shader.TileMode.CLAMP));
+                    paint.setShader(hp.posterShadow());
                     c.drawCircle(0, 0, 150, paint); c.restore(); paint.setShader(null); c.translate(0, -14);
                 }
                 if (i < posters.size()) poster(c, posters.get(i), x, top, w, h);
                 else {
-                    glass(c, x, top, x + w, top + h, 22, 0, 0);
-                    text(c, !libraryKnown ? "Films & TV" : libraryReady ? "View All" : Profiles.kids(prefs) ? "Ask an adult" : "Set up", x + w / 2, top + h / 2 - 6, 30, WHITE, true, Paint.Align.CENTER);
-                    text(c, "Films & TV", x + w / 2, top + h / 2 + 32, 24, MUTED, false, Paint.Align.CENTER);
+                    glass(c, x, top, x + w, top + h, 22);
+                    hp.text(c, !libraryKnown ? "Films & TV" : libraryReady ? "View All" : Profiles.kids(prefs) ? "Ask an adult" : "Set up", x + w / 2, top + h / 2 - 6, 30, WHITE, true, Paint.Align.CENTER);
+                    hp.text(c, "Films & TV", x + w / 2, top + h / 2 + 32, 24, MUTED, false, Paint.Align.CENTER);
                 }
                 if (!selected && shelf) { paint.setShader(null); paint.setColor(0x52000000); rect.set(x, top, x + w, top + h); c.drawRoundRect(rect, 22, 22, paint); }
-                if (selected && prefs.getBoolean("highContrast", false)) { outline.setColor(0xCCFFFFFF); outline.setStrokeWidth(3); c.drawRoundRect(x - 3, top - 3, x + w + 3, top + h + 3, 24, 24, outline); }
+                if (selected && highContrast) { outline.setColor(0xCCFFFFFF); outline.setStrokeWidth(3); c.drawRoundRect(x - 3, top - 3, x + w + 3, top + h + 3, 24, 24, outline); }
                 c.restore();
             }
             if (!shelfLine.isEmpty()) {
                 // The job's progress, or why there are no posters; on the no-key line, Up then OK opens that setting.
-                if (shelfHint) { type.setTextSize(26); float half = type.measureText(shelfLine) / 2 + 28; glass(c, 960 - half, top - 82, 960 + half, top - 26, 28, 0, 0);
+                if (shelfHint) { type.setTextSize(26); float half = type.measureText(shelfLine) / 2 + 28; glass(c, 960 - half, top - 82, 960 + half, top - 26, 28);
                     outline.setColor(0xCCFFFFFF); outline.setStrokeWidth(3); c.drawRoundRect(960 - half, top - 82, 960 + half, top - 26, 28, 28, outline); }
-                text(c, shelfLine, 960, top - 45, 26, shelfHint ? WHITE : MUTED, shelfHint, Paint.Align.CENTER);
+                hp.text(c, shelfLine, 960, top - 45, 26, shelfHint ? WHITE : MUTED, shelfHint, Paint.Align.CENTER);
             }
-            else if (posters.isEmpty() && postersLoading) text(c, "Finding your films and TV…", 960, top - 40, 26, MUTED, false, Paint.Align.CENTER);
+            else if (posters.isEmpty() && postersLoading) hp.text(c, "Finding your films and TV…", 960, top - 40, 26, MUTED, false, Paint.Align.CENTER);
             // NAV-05: an unreachable or empty library is a friendly state, never an address prompt; OK on the card reconnects.
-            else if (posters.isEmpty() && libraryReady && postersAt > 0) text(c, Profiles.kids(prefs) ? "Nothing in the Kids folders yet. Ask an adult to add some." : HomeShelf.unanswered(), 960, top - 40, 26, MUTED, false, Paint.Align.CENTER);
+            else if (posters.isEmpty() && libraryReady && postersAt > 0) hp.text(c, Profiles.kids(prefs) ? "Nothing in the Kids folders yet. Ask an adult to add some." : HomeShelf.unanswered(), 960, top - 40, 26, MUTED, false, Paint.Align.CENTER);
         }
 
         /** A title's own server artwork, or a plain titled card: never another title's picture. */
@@ -1311,19 +1298,20 @@ public final class UnifiedPreviewActivity extends Activity {
             if (art == null) {
                 // A dark glass card with the title laid out inside it (TileText: two lines at most, then an ellipsis) and
                 // its year on a small line of its own; never a flat grey box, never text outside the card.
-                glass(c, x, top, x + w, top + h, 22, 0, 0);
+                glass(c, x, top, x + w, top + h, 22);
                 paint.setShader(null); paint.setColor(0x73060A12); c.drawRoundRect(rect, 22, 22, paint);
                 TileLayout t = tileLayout(p, w); List<String> lines = t.lines; float size = t.size;
                 float lh = size * 1.2f, block = lh * lines.size() + (p.year.isEmpty() ? 0 : 30), y = top + h / 2 - block / 2 + size;
-                for (int i = 0; i < lines.size(); i++) text(c, lines.get(i), x + w / 2, y + lh * i, Math.round(size), WHITE, true, Paint.Align.CENTER);
-                if (!p.year.isEmpty()) text(c, p.year, x + w / 2, y + lh * lines.size() + 4, 20, MUTED, false, Paint.Align.CENTER);
+                for (int i = 0; i < lines.size(); i++) hp.text(c, lines.get(i), x + w / 2, y + lh * i, Math.round(size), WHITE, true, Paint.Align.CENTER);
+                if (!p.year.isEmpty()) hp.text(c, p.year, x + w / 2, y + lh * lines.size() + 4, 20, MUTED, false, Paint.Align.CENTER);
                 return;
             }
             cardClip.reset(); cardClip.addRoundRect(rect, 22, 22, Path.Direction.CW);
             c.save(); c.clipPath(cardClip);
             float scale = Math.max(w / art.getWidth(), h / art.getHeight()), aw = art.getWidth() * scale, ah = art.getHeight() * scale;
             paint.setShader(null); paint.setColor(Color.WHITE);
-            c.drawBitmap(art, null, new RectF(x + (w - aw) / 2, top + (h - ah) / 2, x + (w + aw) / 2, top + (h + ah) / 2), paint);
+            posterRect.set(x + (w - aw) / 2, top + (h - ah) / 2, x + (w + aw) / 2, top + (h + ah) / 2);
+            c.drawBitmap(art, null, posterRect, paint);
             c.restore();
         }
 
@@ -1334,14 +1322,13 @@ public final class UnifiedPreviewActivity extends Activity {
          * layouts are dropped when the row reloads, and when Home is hidden.
          */
         private final java.util.Map<String, TileLayout> tileLayouts = new java.util.HashMap<>();
-        private final Typeface tileType = Typeface.create("sans-serif-medium", Typeface.NORMAL);
         /** For tests: how many titles have been measured (a seam: a second frame must not add to it). */
         int tileMeasures;
         TileLayout tileLayout(HomeShelf.Poster p, float w) {
             String k = p.id + "|" + w; TileLayout t = tileLayouts.get(k); if (t != null) return t;
             tileMeasures++;
             float inner = w - 32; float textSize = type.getTextSize(); Typeface face = type.getTypeface();
-            type.setTypeface(tileType);
+            type.setTypeface(HomePaint.MEDIUM);
             float size = TileText.size(p.title, inner, 26, 18, (at, x) -> { type.setTextSize(at); return (double) type.measureText(x); });
             type.setTextSize(size);
             t = new TileLayout(TileText.lines(p.title, inner, TileText.LINES, x -> type.measureText(x)), size);
@@ -1479,55 +1466,29 @@ public final class UnifiedPreviewActivity extends Activity {
         private String[] menuFor(Item item) { return "music".equals(item.id) && AmazonMusic.installed(activity) != null ? MUSIC_MENU : MENU; }
         private void drawMenu(Canvas c) {
             paint.setShader(null); paint.setColor(0x92000000); c.drawRect(0, 0, W, H, paint);
-            glass(c, 625, 330, 1295, 790, 35, 0xEB242B37, 0x70FFFFFF);
-            text(c, index >= 0 && index < dock.size() ? dock.get(index).name : "Edit Home", 960, 415, 48, WHITE, false, Paint.Align.CENTER);
+            glass(c, 625, 330, 1295, 790, 35);
+            hp.text(c, index >= 0 && index < dock.size() ? dock.get(index).name : "Edit Home", 960, 415, 48, WHITE, false, Paint.Align.CENTER);
             String[] actions = menuNow;
             for (int j = 0; j < actions.length; j++) {
-                if (j == menuIndex) glass(c, 695, 497 + 58 * j, 1225, 550 + 58 * j, 17, 0x928A98AA, 0xAAFFFFFF);
-                text(c, actions[j], 960, 534 + 58 * j, 31, WHITE, false, Paint.Align.CENTER);
+                if (j == menuIndex) glass(c, 695, 497 + 58 * j, 1225, 550 + 58 * j, 17);
+                hp.text(c, actions[j], 960, 534 + 58 * j, 31, WHITE, false, Paint.Align.CENTER);
             }
         }
 
         private void drawHint(Canvas c, String s) {
-            text(c, s, 960, 1057, 21, 0xEEFFFFFF, false, Paint.Align.CENTER);
+            hp.text(c, s, 960, 1057, 21, 0xEEFFFFFF, false, Paint.Align.CENTER);
         }
 
-        private void drawNotice(Canvas c, String s) {
-            if (s.length() <= 65) {
-                glass(c, 365, 230, 1555, 320, 24, 0xDF111A2B, 0x88FFFFFF);
-                text(c, s, 960, 287, 27, WHITE, false, Paint.Align.CENTER);
-                return;
-            }
-            // A longer notice wraps onto a second line at the space nearest its middle, rather than being cut short.
-            int cut = s.lastIndexOf(' ', s.length() / 2); if (cut < 0) cut = s.indexOf(' ', s.length() / 2); if (cut < 0) cut = s.length() / 2;
-            String second = s.substring(cut).trim();
-            glass(c, 300, 222, 1620, 352, 24, 0xDF111A2B, 0x88FFFFFF);
-            text(c, s.substring(0, cut).trim(), 960, 278, 27, WHITE, false, Paint.Align.CENTER);
-            text(c, second.length() > 75 ? second.substring(0, 72) + "…" : second, 960, 322, 27, WHITE, false, Paint.Align.CENTER);
-        }
 
-        private void card(Canvas c, float x, float y, float right, float bottom, float radius, int start, int end) {
-            rect.set(x, y, right, bottom);
-            paint.setShader(new LinearGradient(x, y, right, bottom, start, end, Shader.TileMode.CLAMP));
-            paint.setColor(Color.WHITE);
-            c.drawRoundRect(rect, radius, radius, paint);
-            paint.setShader(null);
-        }
 
-        private void glass(Canvas c, float l, float t, float r, float b, float radius, int colour, int stroke) {
-            rect.set(l,t,r,b);
-            String key=scene.startsWith("poster:")?"neutral":lightKey(scene);
-            MaterialScene.glass(c,rect,radius,key,prefs.getBoolean("opaque",false)||prefs.getBoolean("highContrast",false));
-        }
-
-        private void text(Canvas c, String s, float x, float y, int size, int color, boolean bold, Paint.Align align) {
-            type.setShader(null); type.setColor(color);
-            type.setTextSize(size);
-            type.setTypeface(Typeface.create(bold ? "sans-serif-medium" : size==66 ? "sans-serif-light" : "sans-serif", Typeface.NORMAL));
-            type.setTextAlign(align);
-            type.setShadowLayer(3, 0, 1, 0x52000000);
-            c.drawText(s, x, y, type);
-            type.clearShadowLayer();
+        /** Glass lit by the scene in focus (a title's scene: the neutral one), solid with Reduce transparency or high contrast. */
+        private void glass(Canvas c, float l, float t, float r, float b, float radius) { hp.glass(c, l, t, r, b, radius, glassKey(), glassOpaque()); }
+        private boolean glassOpaque() { return opaque || highContrast; }
+        /** The glass's scene, worked out when the scene or the light changes, not for every pane of every frame. */
+        private String glassScene, glassKeyNow = "neutral"; private int glassGen = -1;
+        private String glassKey() {
+            if (glassScene != scene || glassGen != snapGen) { glassScene = scene; glassGen = snapGen; glassKeyNow = scene.startsWith("poster:") ? "neutral" : lightKey(scene); }
+            return glassKeyNow;
         }
     }
 }

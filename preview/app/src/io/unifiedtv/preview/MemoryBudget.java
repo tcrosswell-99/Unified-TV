@@ -68,9 +68,16 @@ final class MemoryBudget {
      * screen, so 15 steps a second still moves it in small steps on very soft edges; 25 on a TV with room to spare.
      */
     long driftStepMs() { return low() ? 66 : 40; }
-    /** Small frosted frames kept for the glass (MaterialScene, about 57 KB each). */
-    int frostKept() { return low() ? 6 : 12; }
-    /** Full-screen scenes kept (Backdrops), and their size: they are soft, upscaled pictures either way. */
+    /**
+     * Small frosted frames kept for the glass (MaterialScene, 160 x 90 ARGB: 57,600 bytes each). Home warms one per dock
+     * place plus the neutral scene (at most 8 + 1), so moving along the dock never misses and never re-blurs on the UI
+     * thread (rule 5, the TCL). Ten on a 2 GB TV: four more than the earlier six, about 230 KB in all; twelve otherwise.
+     */
+    int frostKept() { return low() ? 10 : 12; }
+    /**
+     * Full-screen title scenes kept (Backdrops), and their size: they are soft, upscaled pictures either way. App stills
+     * (Lightweight only) are kept for every dock place on top of this, never fewer than this many (Backdrops.places).
+     */
     int backdropsKept() { return low() ? 3 : 6; }
     int backdropWidth() { return low() ? 320 : 640; }
     /** Titles the saved library list keeps (LibraryIndex): the walk stops there and the list says it is incomplete. */

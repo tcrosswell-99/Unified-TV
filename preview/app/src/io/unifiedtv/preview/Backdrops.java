@@ -14,19 +14,42 @@ final class Backdrops {
     static int width(){return MemoryBudget.current().backdropWidth();}
     static int height(){return width()*9/16;}
     private final int kept=MemoryBudget.current().backdropsKept();
+    /** Title scenes ("poster:<id>"), the newest {@code kept}. */
     private final LinkedHashMap<String,Bitmap> cache=new LinkedHashMap<String,Bitmap>(8,.75f,true){
         @Override protected boolean removeEldestEntry(Map.Entry<String,Bitmap> e){return size()>kept;}
     };
+    /**
+     * App stills ("app:<light id>", drawn in Lightweight only), kept apart from the title scenes so that browsing films
+     * never pushes a dock place's still out: one per dock place (Home says how many: {@link #places}), never fewer than
+     * {@code kept}. Rule 5: a miss re-renders a mesh on the UI thread in the middle of a focus move.
+     */
+    private int appsKept=kept;
+    private final LinkedHashMap<String,Bitmap> apps=new LinkedHashMap<String,Bitmap>(8,.75f,true){
+        @Override protected boolean removeEldestEntry(Map.Entry<String,Bitmap> e){return size()>appsKept;}
+    };
+    /** The dock's places (6 or 8): a still is kept for each (320 x 180 ARGB, 230 KB each, on a 2 GB TV). */
+    synchronized void places(int n){appsKept=Math.max(kept,n);}
     /** A still frame of the focused app's ambient mesh (an app or light id), for the lightweight mode (spec 32.5 fallback). */
     synchronized Bitmap app(String id){
-        Bitmap b=cache.get("app:"+id);if(b!=null)return b;
-        int w=width(),h=height();b=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);Canvas c=new Canvas(b);MaterialScene.mesh(c,w,h,id);cache.put("app:"+id,b);return b;
+        Bitmap b=apps.get("app:"+id);if(b!=null)return b;
+        b=still(id);apps.put("app:"+id,b);return b;
+    }
+    /** Whether the still for this app (light id) is kept; never makes it. */
+    synchronized boolean hasApp(String id){return apps.containsKey("app:"+id);}
+    /** A still made off the UI thread (Home's warm-up): kept unless one was made meanwhile. */
+    synchronized void keepApp(String id,Bitmap b){if(b!=null&&!apps.containsKey("app:"+id))apps.put("app:"+id,b);}
+    /** Pure: a still frame of the app's mesh at the scene size. Any thread (AmbientMesh.still makes its own state). */
+    static Bitmap still(String id){
+        int w=width(),h=height();Bitmap b=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);MaterialScene.mesh(new Canvas(b),w,h,id);return b;
     }
     synchronized Bitmap get(String key){return cache.get(key);}
     synchronized void put(String key,Bitmap b){cache.put(key,b);}
     /** onTrimMemory: forget every scene but the one on screen ({@code keep}: a scene key, an app id, or null for none). */
-    synchronized void trim(String keep){cache.keySet().removeIf(k->keep==null||!(k.equals(keep)||k.equals("app:"+keep)||k.startsWith("app:"+keep+"~")));}
-    synchronized int size(){return cache.size();}
+    synchronized void trim(String keep){
+        java.util.function.Predicate<String> drop=k->keep==null||!(k.equals(keep)||k.equals("app:"+keep)||k.startsWith("app:"+keep+"~"));
+        cache.keySet().removeIf(drop);apps.keySet().removeIf(drop);
+    }
+    synchronized int size(){return cache.size()+apps.size();}
     /**
      * Spec 4.6 source order, third step: a soft, darkened, blurred expansion of the same title's own poster. Never another
      * title's image. Runs off the UI thread; blur is a cheap down-and-up scale, not a per-pixel filter.
